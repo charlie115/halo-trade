@@ -21,7 +21,9 @@ If you need a change there, make the smallest additive change and say so in your
 4. Any failure ends in no new risk. Never invent an action. `POST /v1/close` is never blocked by a limit.
 5. One entry intent per (user, 15-minute window). A ticket is single-use. Missed windows are never replayed.
 6. Sign once. Persist tx bytes, hash, sequence and timeout_height BEFORE broadcast. On a transport error re-broadcast the SAME bytes only. "Unknown" is resolved by `timeout_height`: included => final; latest height > timeout_height and not found => not executed. Only then may a new tx be built. Never use `MsgBatchUpdateOrders` for entry+stop. One in-flight tx per signing key.
-7. `cid` is deterministic from (user, window, leg) and is for matching only, never for dedupe.
+7. `cid` is deterministic and is for matching only, never for dedupe: from the receipt of the decision
+   that opened the trade and the leg (RUNBOOK 9i), or from (user, window, leg) for an order with no
+   decision behind it.
 8. Error responses carry codes and limit values only, never commands or free text from third parties. State contains numbers and enums, no external text.
 9. All money math uses `Decimal`. Prices and quantities are rounded to market ticks, in the direction that cannot increase risk.
 10. No telemetry, no third-party calls other than Injective endpoints and the optional alert webhook.
@@ -124,6 +126,63 @@ Residual risks: a hostile page, which the build-time checks do not help against 
 ## Public stats (`GET /stats.json`, `GET /stats`)
 
 Aggregate only: funded wallets, total deposits, cumulative and 24 h volume, trades, positions open, stop coverage percent, last fills with explorer links (tx hash only). No token, no per-user PII. The linked transactions are public and show the wallet that traded.
+
+## Public record (`GET /record/<address>`, `about.json`, `receipts.json`)
+
+Off until the wallet's owner turns it on with their session, and off again when they revoke. It
+serves the wallet's receipts exactly as stored and where Injective keeps its side; the page checks
+them and adds up Injective's own figures in the browser. The server computes no result for it
+(RUNBOOK 9i).
+
+## Strategies (`/strategies`, `/strategies/<id>`, `/strategies/tree`; `list.json`, `about.json`, `tree.json`, `publish`, `retire`)
+
+A strategy is a preset with its rule settings: direction, stop-loss and take-profit, filters and
+how often it checks. Its id is 16 hex characters of a SHA-256 of those settings, so the same rules
+are one strategy and one page whoever sends them; the first wallet to publish them is the author.
+Risk limits are never part of it: whoever applies it keeps their own. Publishing needs a signed-in
+wallet, not a deposit. The preset as designed cannot be published (everyone's), three may be up per
+wallet, 300 on a server. Names and descriptions are plain text with no links or addresses, and no
+model reads them. Its page replays the rules on the last 7, 30 or 90 days and on prices after it
+went up (rules only, 100 USDC, the server's default limits). It counts wallets whose runs started
+those rules after it went up, running or not. A strategy can name the one it was made from. The
+author can retire it (the page stays); the operator can hide it (`scripts/ops.py hide-strategy`).
+A wallet applies one from `/?strategy=<id>`, signing the same message Start signs.
+Its page is one screen: where it came from, its name, what it changed as short chips (each change
+carries the editor's values, `from_value`/`to_value`), one result card, and Apply, Make your version
+and Share; all rules, older replays and how it is measured are folded. The result card (`result`)
+replays its rules against the ones it was made from (its parent, or its preset as designed) and
+against holding BTC, all on the same prices from 100 USDC: over its stretch since it went up, or the
+last 30 days while that is under an hour. "Make your version" shows direction, stop and target first
+(the rest under More rules), one line of 30-day result, and a wallet sign-in there (no deposit) to
+publish it with `parent` set. The tree hangs every strategy under its parent, or its preset when there
+is none or the parent was hidden; the newest 20 carry their result since they went up. A wallet's
+dashboard names the published strategy its settings are (`/onboard/agent` `shared`).
+
+Making a strategy by talking (`POST /strategies/studio`, studio.py): on a strategy's page ("Make
+your version") and on the list ("Make a strategy", from a preset), a signed-in wallet with no deposit
+says what it wants and a model picks it off the same menus. It has two tools only: `propose_rules`
+(checked here with `tuning.apply`; the rule rows only, never a limit) and `note_missing` (kept in
+`studio_requests` without the wallet, one a message). It is told to state no result: the page's
+numbers come from the replay. The page holds the conversation (8 turns) and the draft; the server
+keeps neither. Each wallet has `HALO_CHAT_DAILY_LIMIT` messages a day there (`studio_usage`), and all
+of them `HALO_STUDIO_DAILY_CALLS` model calls a day (llm lane `studio`, under the service user).
+
+## Words on screen
+
+One idea, one word. What a visitor reads first uses these; the technical words stay inside "How
+to check this yourself" folds and definitions, where each is explained once.
+
+| The idea | On screen (English) | In speech (Korean) | Kept for the folds |
+|---|---|---|---|
+| A decision's fingerprint went onto Injective with its order, so no one can change it unseen | locked, locked on Injective | 잠김, 인젝티브에 잠겨 있음 | fingerprint (SHA-256), memo, seal (the drawing) |
+| One saved item: a decision, a start or a stop | entry; "decision" when it is one | 기록 | receipt, record N |
+| One buy or sell Injective carried out | buy or sell, buys and sells | 매수·매도 | fill |
+| What the server may do for a wallet | trading access | 거래 권한 | grant, grantee, authz |
+| Everything that decides how the agent trades | settings, settings code | 설정 | manifest, strategy fingerprint |
+| The line that shows the lock on a decision | Proof | 증거 | receipt |
+| Rules someone made from a preset and put up for anyone to apply | a strategy, made from Trend | 전략 | strategy id |
+
+Never coin a new word for an idea already in this table.
 
 ## Decision log
 

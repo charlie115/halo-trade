@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HaloTrade public stats</title>
-<meta name="theme-color" content="#0a0a0a">
+<meta name="theme-color" content="#0c0c0b">
 <link rel="icon" href="{{FAVICON}}">
 <script src="{{THEME_JS}}"></script>
 <link rel="stylesheet" href="{{CSS}}">
@@ -18,24 +18,38 @@
 <main class="page">
   <section class="intro stats-intro">
     <h1>Public stats</h1>
-    <p class="lede" id="stats-asof">Loading figures.</p>
+    <p class="lede">What every HaloTrade agent has done, counted from our own records.</p>
+    <p class="stats-asof" id="stats-asof">Loading figures.</p>
   </section>
   <p class="error" role="alert" id="stats-error" hidden></p>
-  <dl class="tiles" id="stats-tiles">
-    <div><dt>Funded wallets</dt><dd id="s-funded">0</dd></div>
-    <div><dt>Total deposits</dt><dd id="s-deposits">0 USDC</dd></div>
-    <div><dt>Volume, all time</dt><dd id="s-volume">$0</dd></div>
-    <div><dt>Volume, last 24 hours</dt><dd id="s-volume24">$0</dd></div>
-    <div><dt>Trades</dt><dd id="s-trades">0</dd></div>
-    <div><dt>Open positions</dt><dd id="s-open">0</dd></div>
-    <div><dt>Positions with a live stop</dt><dd id="s-stop">No open positions</dd></div>
-  </dl>
+  <!-- A dash until the first read: never a zero that is not one. -->
+  <section class="stats-group" aria-labelledby="money-title">
+    <h2 class="stats-group-title" id="money-title">Money</h2>
+    <dl class="tiles" id="stats-tiles">
+      <div><dt>Funded wallets</dt><dd id="s-funded">–</dd></div>
+      <div><dt>Total deposits</dt><dd id="s-deposits">–</dd></div>
+      <div><dt><button type="button" class="term" popovertarget="def-traded">Traded, all time</button></dt><dd id="s-volume">–</dd></div>
+      <div><dt><button type="button" class="term" popovertarget="def-traded">Traded, last 24 hours</button></dt><dd id="s-volume24">–</dd></div>
+    </dl>
+  </section>
+  <section class="stats-group" aria-labelledby="safety-title">
+    <h2 class="stats-group-title" id="safety-title">Trades and safety</h2>
+    <dl class="tiles">
+      <div><dt>Trades</dt><dd id="s-trades">–</dd></div>
+      <div><dt>Open positions</dt><dd id="s-open">–</dd></div>
+      <div><dt><button type="button" class="term" popovertarget="def-livestop">Positions with a live stop</button></dt><dd id="s-stop">–</dd></div>
+      <div><dt><button type="button" class="term" popovertarget="def-sealed">Decisions locked on Injective</button></dt><dd class="tile-sealed"><svg class="seal seal-md is-locked" viewBox="-50 -50 100 100" aria-hidden="true" focusable="false"><path class="seal-ticks" d="M0.00 -25.50L0.00 -43.87M4.97 -25.01L7.57 -38.04M9.76 -23.56L14.05 -33.92M14.17 -21.20L20.01 -29.95M18.03 -18.03L30.71 -30.71M21.20 -14.17L27.45 -18.34M23.56 -9.76L38.09 -15.78M25.01 -4.97L30.16 -6.00M25.50 0.00L43.05 0.00M25.01 4.97L36.44 7.25M23.56 9.76L30.73 12.73M21.20 14.17L24.68 16.49M18.03 18.03L27.78 27.78M14.17 21.20L16.81 25.15M9.76 23.56L12.80 30.91M4.97 25.01L7.30 36.69M0.00 25.50L0.00 38.10M-4.97 25.01L-7.97 40.07M-9.76 23.56L-14.75 35.60M-14.17 21.20L-23.29 34.86M-18.03 18.03L-27.34 27.34M-21.20 14.17L-26.15 17.47M-23.56 9.76L-40.30 16.69M-25.01 4.97L-32.38 6.44M-25.50 0.00L-39.85 0.00M-25.01 -4.97L-42.23 -8.40M-23.56 -9.76L-29.23 -12.11M-21.20 -14.17L-24.74 -16.53M-18.03 -18.03L-25.83 -25.83M-14.17 -21.20L-16.53 -24.74M-9.76 -23.56L-15.56 -37.57M-4.97 -25.01L-7.31 -36.75"/><circle class="seal-ring" r="23" pathLength="100" transform="rotate(-90)"/></svg><span id="s-sealed">–</span></dd></div>
+    </dl>
+  </section>
   <section class="fills" aria-labelledby="fills-title">
-    <h2 id="fills-title">Latest fills</h2>
-    <p class="step-note" id="fills-empty" hidden>No fills yet.</p>
+    <h2 id="fills-title">Latest trades</h2>
+    <p class="step-note" id="fills-empty" hidden>No trades yet.</p>
     <ol id="fills-list"></ol>
   </section>
-  <p class="step-note small stats-note">Totals name no wallets. Each fill&#39;s explorer page shows the wallet that traded.</p>
+  <p class="step-note small stats-note">Totals name no wallets. Each trade&#39;s explorer page shows the wallet that traded, with its side, size and price.</p>
+  <div class="def" id="def-traded" popover><p class="def-term">Traded</p><p>The size of every trade the agents opened and closed, at the price it filled. It counts money moved, not profit.</p></div>
+  <div class="def" id="def-sealed" popover><p class="def-term">Locked on Injective</p><p>Before each order, a fingerprint of the agent&#39;s decision goes onto Injective with it. Change one letter of the decision and the fingerprint no longer matches, so no one, us included, can change it unseen. Anyone can check a decision with its Check button.</p></div>
+  <div class="def" id="def-livestop" popover><p class="def-term">A live stop</p><p>A stop-loss order resting on Injective for the open trade, so the trade closes there by itself if the price runs against it, even if our server is down.</p></div>
 </main>
 <footer class="foot">
   <p>Not financial advice.</p>

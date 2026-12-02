@@ -16,6 +16,12 @@ testnet_setup.py issues. The maker wallet signs its own house liquidity and need
 
 --dry-run signs every case with placeholder account numbers and asks the node to simulate it.
 Nothing is broadcast. Without funds, the simulation can only report the missing account.
+
+--small runs v1 alone at the smallest order size, on what `testnet_setup.py --small` asks for
+(one faucet request of test USDC on the trader and on the maker). The other cases need more.
+
+House orders go 0.1% either side of mark. When a stranger's order is in the way they move inside
+the book, so the maker never trades with a stranger. With no room left the case reports BLOCKED.
 """
 from __future__ import annotations
 
@@ -23,7 +29,7 @@ import argparse
 import asyncio
 import sys
 from dataclasses import dataclass, field
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -76,6 +82,8 @@ LEVERAGE = Decimal("2")
 SETTLE_S = 3.0
 ORDER_LOTS = 3
 IN_FLIGHT_RETRIES = 15
+MAKER_OFFSET = Decimal("0.001")
+SMALL_CASES = ("v1",)
 
 
 @dataclass
@@ -93,6 +101,16 @@ class Ctx:
     keys: dict[str, str]
     info: MarketInfo
     dry_run: bool
+    small: bool = False
+
+    @property
+    def order_lots(self) -> int:
+        return 1 if self.small else ORDER_LOTS
+
+    @property
+    def maker_depth(self) -> int:
+        """How many times the trader's order the maker rests on each side."""
+        return 1 if self.small else 2
 
     @property
     def trader(self) -> str:
@@ -122,6 +140,68 @@ def lots(ctx: Ctx, count: int, mark: Decimal) -> Decimal:
 
 def margin_for(quantity: Decimal, price: Decimal) -> Decimal:
     return quantity * price / LEVERAGE
+
+
+def maker_quotes(info: MarketInfo, snapshot: MarketSnapshot) -> tuple[Decimal, Decimal] | None:
+    """(bid, ask) for the house orders at this book, or None when there is no room for them.
+
+    The aim is 0.1% either side of mark. Both must rest, so neither may cross a stranger's order,
+    and both must be the best price on their side, so the trader's market orders fill against the
+    maker and the maker ends flat. When a stranger's order is in the way, the pair moves just
+    inside it. None also when the pair would sit beyond what the trader's market orders accept.
+    """
+    tick = info.price_tick
+    mark = snapshot.mark_price
+    aimed_bid = quantize(mark * (1 - MAKER_OFFSET), tick, ROUND_FLOOR)
+    aimed_ask = quantize(mark * (1 + MAKER_OFFSET), tick, ROUND_CEILING)
+    # An empty side reads as 0. The nearest price on the grid that still beats the stranger's.
+    lowest_bid = quantize(snapshot.best_bid, tick, ROUND_FLOOR) + tick if snapshot.best_bid > 0 else None
+    highest_ask = quantize(snapshot.best_ask, tick, ROUND_CEILING) - tick if snapshot.best_ask > 0 else None
+    bid = aimed_bid if lowest_bid is None else max(aimed_bid, lowest_bid)
+    ask = aimed_ask if highest_ask is None else min(aimed_ask, highest_ask)
+    if bid >= ask:  # The book pushed one of them past the other. Keep that one.
+        if bid > aimed_bid:
+            ask = bid + tick
+        else:
+            bid = ask - tick
+    if bid <= 0 or (lowest_bid is not None and bid < lowest_bid) or (highest_ask is not None and ask > highest_ask):
+        return None
+    if ask > mark * (1 + TAKER_SLIPPAGE) or bid < mark * (1 - TAKER_SLIPPAGE):
+        return None
+    return bid, ask
+
+
+def quotes_or_blocked(ctx: Ctx, snapshot: MarketSnapshot, row: Row) -> tuple[Decimal, Decimal] | None:
+    quotes = maker_quotes(ctx.info, snapshot)
+    if quotes is None:
+        row.outcome = "BLOCKED"
+        row.detail = (
+            f"no room for house orders: mark={snapshot.mark_price} "
+            f"best_bid={snapshot.best_bid} best_ask={snapshot.best_ask}"
+        )
+    return quotes
+
+
+def plan_lines(ctx: Ctx, snapshot: MarketSnapshot) -> list[str]:
+    """What v1 would place at this book, in words. It reads nothing and sends nothing."""
+    mark = snapshot.mark_price
+    quantity = lots(ctx, ctx.order_lots, mark)
+    lines = [
+        f"book: mark {mark:.2f} best bid {snapshot.best_bid or 'none'} best ask {snapshot.best_ask or 'none'}",
+        f"v1 order: {quantity} (about {quantity * mark:.2f} quote), "
+        f"trader margin up to {margin_for(quantity, mark * (1 + TAKER_SLIPPAGE)):.2f}",
+    ]
+    quotes = maker_quotes(ctx.info, snapshot)
+    if quotes is None:
+        lines.append("house orders: no room in this book, v1 would report BLOCKED")
+    else:
+        bid, ask = quotes
+        size = quantity * ctx.maker_depth
+        lines.append(
+            f"house orders: bid {bid} and ask {ask}, {size} each, "
+            f"maker margin about {margin_for(size, bid) + margin_for(size, ask):.2f}"
+        )
+    return lines
 
 
 def market_entry(quantity: Decimal, mark: Decimal, cid: str) -> OrderRequest:
@@ -260,7 +340,7 @@ async def maker_cancel_all(ctx: Ctx) -> None:
 
 
 async def trader_reset(ctx: Ctx, row: Row) -> None:
-    """Back to flat with nothing resting. Maker bids must exist if a position is open."""
+    """Back to flat with nothing resting. An open position is closed into a house bid."""
     for order in await resting_limit_orders(ctx, ctx.trader_sub):
         message = ctx.chain._composer.msg_cancel_derivative_order(
             market_id=ctx.info.market_id,
@@ -280,8 +360,10 @@ async def trader_reset(ctx: Ctx, row: Row) -> None:
     account = await state(ctx)
     if account.position is not None:
         snapshot = await ctx.chain.snapshot()
-        await maker_order(ctx, Side.LONG, snapshot.mark_price * Decimal("0.999"), account.position.quantity)
-        await asyncio.sleep(SETTLE_S)
+        quotes = maker_quotes(ctx.info, snapshot)
+        if quotes is not None:  # With no room for a house bid, the close takes what the book holds.
+            await maker_order(ctx, Side.LONG, quotes[0], account.position.quantity)
+            await asyncio.sleep(SETTLE_S)
         await send_grantee_orders(ctx, [market_close(account.position.quantity, snapshot.mark_price, "reset-close")], row)
         await asyncio.sleep(SETTLE_S)
 
@@ -297,7 +379,10 @@ async def case_a(ctx: Ctx, row: Row) -> None:
     snapshot = await snapshot_for_case(ctx)
     mark = snapshot.mark_price
     quantity = lots(ctx, ORDER_LOTS, mark)
-    await maker_order(ctx, Side.SHORT, mark * Decimal("1.001"), quantity * 2)
+    quotes = quotes_or_blocked(ctx, snapshot, row)
+    if quotes is None:
+        return
+    await maker_order(ctx, Side.SHORT, quotes[1], quantity * 2)
     await asyncio.sleep(SETTLE_S)
 
     result = await send_grantee_orders(ctx, [market_entry(quantity, mark, "a-entry"), stop_for_long(quantity, mark, "a-stop")], row)
@@ -331,12 +416,15 @@ async def case_c(ctx: Ctx, row: Row) -> None:
     mark = snapshot.mark_price
     quantity = lots(ctx, ORDER_LOTS, mark)
     partial = lots(ctx, 1, mark)
-    await maker_order(ctx, Side.SHORT, mark * Decimal("1.001"), partial)
+    quotes = quotes_or_blocked(ctx, snapshot, row)
+    if quotes is None:
+        return
+    await maker_order(ctx, Side.SHORT, quotes[1], partial)
     await asyncio.sleep(SETTLE_S)
 
     # Crosses the maker's ask for one lot, the rest rests.
     messages = [
-        limit_entry_message(ctx, mark * Decimal("1.002"), quantity, "c-entry"),
+        limit_entry_message(ctx, max(mark * Decimal("1.002"), quotes[1]), quantity, "c-entry"),
         order_message(ctx, stop_for_long(quantity, mark, "c-stop", distance=Decimal("0.03"))),
     ]
     result = await send_grantee_messages(ctx, messages, row)
@@ -384,7 +472,10 @@ async def case_e(ctx: Ctx, row: Row) -> None:
     snapshot = await snapshot_for_case(ctx)
     mark = snapshot.mark_price
     quantity = lots(ctx, 1, mark)
-    await maker_order(ctx, Side.SHORT, mark * Decimal("1.001"), quantity)
+    quotes = quotes_or_blocked(ctx, snapshot, row)
+    if quotes is None:
+        return
+    await maker_order(ctx, Side.SHORT, quotes[1], quantity)
     await asyncio.sleep(SETTLE_S)
     entry = await send_grantee_orders(ctx, [market_entry(quantity, mark, "e-entry")], row)
     await asyncio.sleep(SETTLE_S)
@@ -426,9 +517,13 @@ async def case_e(ctx: Ctx, row: Row) -> None:
 async def case_v1(ctx: Ctx, row: Row) -> None:
     snapshot = await snapshot_for_case(ctx)
     mark = snapshot.mark_price
-    quantity = lots(ctx, ORDER_LOTS, mark)
-    await maker_order(ctx, Side.SHORT, mark * Decimal("1.001"), quantity * 2)
-    await maker_order(ctx, Side.LONG, mark * Decimal("0.999"), quantity * 2)
+    quantity = lots(ctx, ctx.order_lots, mark)
+    quotes = quotes_or_blocked(ctx, snapshot, row)
+    if quotes is None:
+        return
+    bid, ask = quotes
+    await maker_order(ctx, Side.SHORT, ask, quantity * ctx.maker_depth)
+    await maker_order(ctx, Side.LONG, bid, quantity * ctx.maker_depth)
     await asyncio.sleep(SETTLE_S)
 
     entry = await send_grantee_orders(ctx, [market_entry(quantity, mark, "v1-entry")], row)
@@ -436,7 +531,7 @@ async def case_v1(ctx: Ctx, row: Row) -> None:
     account = await state(ctx)
     if entry.status is not TxStatus.OK or account.position is None:
         row.outcome = "FAIL"
-        row.detail = f"entry failed: status={entry.status.value} code={entry.code}"
+        row.detail = f"entry failed: status={entry.status.value} code={entry.code} house_bid={bid} house_ask={ask}"
         await maker_cancel_all(ctx)
         return
 
@@ -451,7 +546,7 @@ async def case_v1(ctx: Ctx, row: Row) -> None:
     row.detail = (
         f"entry={entry.status.value} position={account.position.quantity} stop_code={stop.code} "
         f"market_grant_covers_stop={grant_covers_stop} close_code={close.code} "
-        f"flat={after.position is None} stops_after_close={len(after.orders)}"
+        f"flat={after.position is None} stops_after_close={len(after.orders)} house_bid={bid} house_ask={ask}"
     )
     row.outcome = "PASS" if grant_covers_stop and close.status is TxStatus.OK and after.position is None else "FAIL"
     await trader_reset(ctx, row)
@@ -488,10 +583,10 @@ def sign_placeholder(ctx: Ctx, inner: list[Any], timeout_height: int) -> SignedT
     return SignedTx(tx_hash=tx_hash, tx_bytes=tx_bytes, signer=grantee, sequence=0, timeout_height=timeout_height)
 
 
-async def dry_run_rows(ctx: Ctx) -> list[Row]:
+async def dry_run_rows(ctx: Ctx, selected: list[str] | None = None) -> list[Row]:
     snapshot = await ctx.chain.snapshot()
     mark = snapshot.mark_price
-    quantity = lots(ctx, ORDER_LOTS, mark)
+    quantity = lots(ctx, ctx.order_lots, mark)
     tip = snapshot.height + TX_TIMEOUT_BLOCKS
     entry = order_message(ctx, market_entry(quantity, mark, "a-entry"))
     plans = {
@@ -513,6 +608,8 @@ async def dry_run_rows(ctx: Ctx) -> list[Row]:
     }
     rows = []
     for name, inner in plans.items():
+        if selected is not None and name not in selected:
+            continue
         row = Row(case=name, expected=CASES[name][0])
         tx = sign_placeholder(ctx, inner, tip)
         row.tx_hashes.append(tx.tx_hash)
@@ -539,16 +636,33 @@ def print_table(rows: list[Row]) -> None:
             print(f"{'':14s} tx {tx_hash}")
 
 
-async def run(ticker: str, selected: list[str], dry_run: bool) -> int:
+def selected_cases(cases: str | None, small: bool) -> list[str]:
+    """The cases to run, from --cases. Every case by default, v1 alone under --small."""
+    if cases is None:
+        return list(SMALL_CASES if small else CASES)
+    selected = [name.strip() for name in cases.split(",") if name.strip()]
+    unknown = [name for name in selected if name not in CASES]
+    if unknown:
+        raise SystemExit(f"unknown cases: {unknown}")
+    too_big = [name for name in selected if name not in SMALL_CASES]
+    if small and too_big:
+        raise SystemExit(f"--small runs only {', '.join(SMALL_CASES)}; {too_big} need the full funding")
+    return selected
+
+
+async def run(ticker: str, selected: list[str], dry_run: bool, small: bool = False) -> int:
     keys = load_or_create_wallets()
     chain = make_testnet_chain(keys, ticker)
     try:
         await require_testnet_chain(chain)
         info = await chain.market()
-        ctx = Ctx(chain=chain, keys=keys, info=info, dry_run=dry_run)
+        ctx = Ctx(chain=chain, keys=keys, info=info, dry_run=dry_run, small=small)
         print(f"market: {info.ticker} {info.market_id}")
+        if "v1" in selected:
+            for line in plan_lines(ctx, await chain.snapshot()):
+                print(line)
 
-        shortfalls = await funding_shortfalls(chain, keys, info.quote_denom, chain._quote_decimals)
+        shortfalls = await funding_shortfalls(chain, keys, info.quote_denom, chain._quote_decimals, small)
         if shortfalls and not dry_run:
             print("BLOCKED, wallets are not funded:")
             for line in shortfalls:
@@ -557,12 +671,12 @@ async def run(ticker: str, selected: list[str], dry_run: bool) -> int:
             return 2
 
         if dry_run:
-            print_table([row for row in await dry_run_rows(ctx) if row.case in selected])
+            print_table(await dry_run_rows(ctx, selected))
             return 0
 
         problems = await grant_problems(chain, keys, info.market_id)
         if problems:
-            print(f"BLOCKED, grant is not in place: {problems}. Run testnet_setup.py.")
+            print(f"BLOCKED, grant is not in place: {problems}. Run testnet_setup.py{' --small' if small else ''}.")
             return 2
 
         rows = []
@@ -586,14 +700,12 @@ def main() -> None:
     require_testnet()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--market-ticker", default=DEFAULT_TICKER)
-    parser.add_argument("--cases", default=",".join(CASES))
+    parser.add_argument("--cases", default=None, help=f"comma-separated, default {','.join(CASES)} (v1 under --small)")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--small", action="store_true", help="v1 alone at the smallest order size")
     args = parser.parse_args()
-    selected = [name.strip() for name in args.cases.split(",") if name.strip()]
-    unknown = [name for name in selected if name not in CASES]
-    if unknown:
-        raise SystemExit(f"unknown cases: {unknown}")
-    sys.exit(asyncio.run(run(args.market_ticker, selected, args.dry_run)))
+    selected = selected_cases(args.cases, args.small)
+    sys.exit(asyncio.run(run(args.market_ticker, selected, args.dry_run, args.small)))
 
 
 if __name__ == "__main__":

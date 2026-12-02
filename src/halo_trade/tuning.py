@@ -42,6 +42,11 @@ class TuningError(ValueError):
     """What the wallet sent is not on the menus. The message names our field, never the wallet's input."""
 
 
+def _bps_percent(bps: Any) -> str:
+    """Basis points as the percent the page shows: 5 is "0.05"."""
+    return f"{float(bps) / 100:g}"
+
+
 def _plain(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
@@ -280,28 +285,28 @@ def summary(preset_id: str, tuning: dict[str, Any]) -> str:
     parts = [{"both": "long and short", "long": "long only", "short": "short only"}[tuning["direction"]]]
     if "stretched" in checks:
         parts.append(
-            f"entry when the 24-hour move is at least {checks['stretched']['multiple']:g}x the hourly range "
+            f"entry when the 24-hour move is at least {checks['stretched']['multiple']:g}x the hourly move "
             f"and volatility is above {checks['volatility']['above']:g}"
         )
-    exits = f"stop {tuning['stop_atr']:g}x and target {tuning['take_profit_atr']:g}x the hourly range"
+    exits = f"stop-loss {tuning['stop_atr']:g}x and take-profit {tuning['take_profit_atr']:g}x the hourly move"
     further = extended_target(tuning)
     if further is not None:
-        exits += f", target {further:g}x when the 4-hour move agrees"
+        exits += f", take-profit {further:g}x when the 4-hour move agrees"
         if not checks["funding"]["on"]:
-            exits += f" and funding is not crowded past {checks['funding']['bps']:g} bps"
+            exits += f" and funding fees are not above {_bps_percent(checks['funding']['bps'])} percent"
     parts.append(exits)
     filters = []
     if checks["fomc"]["on"]:
         filters.append(f"within {checks['fomc']['hours']:g} hours of a Fed decision")
     if checks["funding"]["on"]:
-        filters.append(f"when funding is crowded past {checks['funding']['bps']:g} bps")
+        filters.append(f"when funding fees are above {_bps_percent(checks['funding']['bps'])} percent")
     if checks.get("higher_timeframe", {}).get("on"):
         filters.append("against the 4-hour trend")
     parts.append("no entries " + _any_of(filters) if filters else "no optional filters")
     parts.append(f"a check every {_every(tuning['interval_s'])}")
     risk = tuning["risk"]
     parts.append(
-        f"risk per trade {_percent(risk['per_trade'])} percent, daily loss limit {_percent(risk['daily_loss'])} percent, "
+        f"max loss per trade {_percent(risk['per_trade'])} percent, daily loss limit {_percent(risk['daily_loss'])} percent, "
         f"leverage up to {risk['leverage']}x"
     )
     return "; ".join(parts)
@@ -312,13 +317,13 @@ def summary(preset_id: str, tuning: dict[str, Any]) -> str:
 # chat names a row the owner can also see and set by hand.
 _DIRECTION_LABELS = {"both": "Long and short", "long": "Long only", "short": "Short only"}
 _CHECK_ROWS: dict[str, tuple[str, Optional[str]]] = {
-    "stretched": ("24h move at least", "{:g}x hourly range"),
+    "stretched": ("24h move at least", "{:g}x hourly move"),
     "volatility": ("Volatility above", "{:g}x"),
-    "fomc": ("Near a Fed decision", "Within {:g} hours"),
-    "funding": ("Crowded funding", "Past {:g} bps"),
-    "higher_timeframe": ("Against the 4h trend", None),
+    "fomc": ("Skip trades near a Fed decision", "Within {:g} hours"),
+    "funding": ("Skip trades when funding fees are high", "Above {pct}%"),
+    "higher_timeframe": ("Skip trades against the 4h trend", None),
 }
-_RISK_ROWS = (("per_trade", "Risk per trade"), ("daily_loss", "Daily loss limit"), ("leverage", "Leverage"))
+_RISK_ROWS = (("per_trade", "Max loss per trade"), ("daily_loss", "Daily loss limit"), ("leverage", "Leverage"))
 
 
 def _choice(value: str, label: str) -> dict[str, str]:
@@ -332,7 +337,7 @@ def _check_row(tuning: dict[str, Any], name: str) -> dict[str, Any]:
     choices = [_choice("off", "Off")] if toggle else []
     if name in PARAMS:
         key, menu = PARAMS[name]
-        choices += [_choice(f"{step:g}", step_label.format(step)) for step in menu]  # type: ignore[union-attr]
+        choices += [_choice(f"{step:g}", step_label.format(step, pct=_bps_percent(step))) for step in menu]  # type: ignore[union-attr]
         value = "off" if toggle and not entry["on"] else f"{entry[key]:g}"
     else:
         choices.append(_choice("on", "On"))
@@ -346,8 +351,8 @@ def rows(preset_id: str, tuning: dict[str, Any], settings: Settings) -> list[dic
     out: list[dict[str, Any]] = [
         {"field": "direction", "label": "Direction", "value": tuning["direction"], "choices": [_choice(step, _DIRECTION_LABELS[step]) for step in DIRECTIONS]},
         *[_check_row(tuning, name) for name in names if "on" not in tuning["checks"][name]],
-        {"field": "stop_atr", "label": "Stop distance", "value": f"{tuning['stop_atr']:g}", "choices": [_choice(f"{step:g}", f"{step:g}x hourly range") for step in STOP_ATR_MENU]},
-        {"field": "take_profit_atr", "label": "Take-profit", "value": f"{tuning['take_profit_atr']:g}", "choices": [_choice(f"{step:g}", f"{step:g}x hourly range") for step in TAKE_PROFIT_ATR_MENU]},
+        {"field": "stop_atr", "label": "Stop-loss distance", "value": f"{tuning['stop_atr']:g}", "choices": [_choice(f"{step:g}", f"{step:g}x hourly move") for step in STOP_ATR_MENU]},
+        {"field": "take_profit_atr", "label": "Take-profit", "value": f"{tuning['take_profit_atr']:g}", "choices": [_choice(f"{step:g}", f"{step:g}x hourly move") for step in TAKE_PROFIT_ATR_MENU]},
     ]
     if "extend_target" in tuning:
         further = next((step for step in TAKE_PROFIT_ATR_MENU if step > tuning["take_profit_atr"]), None)
@@ -366,7 +371,7 @@ def rows(preset_id: str, tuning: dict[str, Any], settings: Settings) -> list[dic
 
 
 def _choice_value(row: dict[str, Any], value: Any) -> Optional[str]:
-    """The row's own value for what was asked: `2.0`, `"2"` and the label "2x hourly range" are one choice."""
+    """The row's own value for what was asked: `2.0`, `"2"` and the label "2x hourly move" are one choice."""
     if isinstance(value, bool):
         text = "on" if value else "off"
     elif isinstance(value, (int, float)):

@@ -573,6 +573,19 @@ async def test_purge_drops_only_old_observations_and_old_spent_tickets(env):
     assert _ids(env, "tickets") == {"old_live", "used_exactly_7d", "new_used", "new_expired"}
 
 
+async def test_purge_drops_chat_messages_older_than_seven_days_with_no_telegram_bot(env):
+    """The dashboard's chat keeps its messages with no bot configured: they still go after 7 days."""
+    assert not env.ctx.settings.telegram_configured
+    user, _ = env.add_user()
+    db, now = env.ctx.db, env.clock()
+    for text, created in (("old", now - PURGE_AGE_MS - 1), ("exactly_7d", now - PURGE_AGE_MS), ("new", now)):
+        db.execute("INSERT INTO chat_turns(user_id,role,content,created_ms) VALUES(?,'user',?,?)", (user.id, text, created))
+        db.execute("INSERT INTO chat_events(user_id,content,created_ms) VALUES(?,?,?)", (user.id, text, created))
+    await env.tick()
+    assert [r["content"] for r in db.execute("SELECT content FROM chat_turns ORDER BY id")] == ["exactly_7d", "new"]
+    assert [r["content"] for r in db.execute("SELECT content FROM chat_events ORDER BY id")] == ["exactly_7d", "new"]
+
+
 async def test_purge_runs_at_most_once_an_hour_even_across_a_restart(env):
     user, _ = env.add_user()
     await env.tick()  # this one purges and starts the hour

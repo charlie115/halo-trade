@@ -368,7 +368,7 @@ async def test_a_withdrawal_is_not_a_drawdown(b):
 async def test_additive_fields_do_not_disturb_the_rest_of_the_view(b):
     wallet, session = await b.started()
     body = (await b.agent(wallet, session)).json()
-    for key in ("ok", "status", "halted_by_operator", "preset", "next_run_ms", "now_ms", "last_checked_ms", "explorer_tx", "run", "position", "daily_loss", "performance", "decisions", "trades", "market", "telegram", "stats", "memory"):
+    for key in ("ok", "status", "halted_by_operator", "preset", "next_run_ms", "now_ms", "last_checked_ms", "explorer_tx", "explorer_api", "run", "position", "daily_loss", "performance", "decisions", "trades", "market", "telegram", "stats", "memory"):
         assert key in body, key
 
 
@@ -378,14 +378,16 @@ def set_hours(b, hours: int) -> None:
 
 
 async def test_candles_shape_oldest_first_with_the_open_bar(b):
-    set_hours(b, 300)
+    set_hours(b, 600)
     response = await b.client.get("/onboard/candles")
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is True and body["period_ms"] == 3_600_000 and isinstance(body["as_of_ms"], int) and isinstance(body["mark"], str)
+    assert body["interval"] == "1h"
     candles = body["candles"]
-    assert len(candles) == 168
-    assert all(len(candle) == 5 and isinstance(candle[0], int) and all(isinstance(price, str) for price in candle[1:]) for candle in candles)
+    assert len(candles) == onboarding.CANDLE_LENGTHS["1h"][1] == 500
+    # Open time, four prices, then the volume: numbers as text, so nothing is rounded on the way.
+    assert all(len(candle) == 6 and isinstance(candle[0], int) and all(isinstance(price, str) for price in candle[1:]) for candle in candles)
     assert [candle[0] for candle in candles] == sorted(candle[0] for candle in candles)
     # The bar still open is the current hour's: it has no close yet to speak of, but it is here.
     assert candles[-1][0] == b.clock() - b.clock() % 3_600_000
@@ -443,6 +445,79 @@ async def test_a_candle_read_failing_alone_leaves_the_mark(b):
     assert body["candles"] == [] and body["mark"] is not None
 
 
+@pytest.mark.parametrize(
+    "name, period_ms",
+    [("1m", 60_000), ("5m", 300_000), ("15m", 900_000), ("1h", 3_600_000), ("4h", 14_400_000), ("1d", 86_400_000)],
+)
+async def test_each_candle_length_is_served_on_its_own_boundaries(b, name, period_ms):
+    set_hours(b, 600)
+    body = (await b.client.get("/onboard/candles", params={"interval": name})).json()
+    assert body["ok"] is True and body["interval"] == name and body["period_ms"] == period_ms
+    opens = [candle[0] for candle in body["candles"]]
+    assert len(opens) > 20 and opens == sorted(set(opens))
+    assert all(open_ms % period_ms == 0 for open_ms in opens)
+    assert opens[-1] == b.clock() - b.clock() % period_ms  # the bar still open is the last one
+    assert len(opens) <= onboarding.CANDLE_LENGTHS[name][1]
+    for _, open_, high, low, close, volume in body["candles"]:
+        assert float(low) <= min(float(open_), float(close)) <= max(float(open_), float(close)) <= float(high)
+        assert float(volume) > 0
+
+
+async def test_longer_candles_hold_the_hours_inside_them(b):
+    set_hours(b, 600)
+    hourly = {candle[0]: candle for candle in (await b.client.get("/onboard/candles")).json()["candles"]}
+    four = (await b.client.get("/onboard/candles", params={"interval": "4h"})).json()["candles"]
+    open_ms, open_, high, low, close, _ = four[-3]  # a whole bar, well inside the hourly history
+    inside = [hourly[open_ms + index * 3_600_000] for index in range(4)]
+    assert open_ == inside[0][1] and close == inside[-1][4]
+    assert float(high) == max(float(row[2]) for row in inside) and float(low) == min(float(row[3]) for row in inside)
+
+
+@pytest.mark.parametrize("value", ["3m", "2h", "1H", "", "1h;", "../1h"])
+async def test_an_unknown_candle_length_is_refused_without_a_chain_read(b, value):
+    calls = []
+
+    async def counted(period_ms, limit):
+        calls.append(period_ms)
+        return []
+
+    b.chain.live_candles = counted  # type: ignore[method-assign]
+    response = await b.client.get("/onboard/candles", params={"interval": value})
+    assert response.status_code == 400 and response.json()["code"] == "BAD_INTERVAL" and response.json()["ok"] is False
+    assert calls == []
+
+
+async def test_each_candle_length_is_cached_apart(b):
+    set_hours(b, 600)
+    calls = []
+    real = b.chain.live_candles
+
+    async def counted(period_ms, limit):
+        calls.append((period_ms, limit))
+        return await real(period_ms, limit)
+
+    b.chain.live_candles = counted  # type: ignore[method-assign]
+    hourly = (await b.client.get("/onboard/candles")).json()
+    four = (await b.client.get("/onboard/candles", params={"interval": "4h"})).json()
+    assert hourly["period_ms"] == 3_600_000 and four["period_ms"] == 14_400_000
+    assert (await b.client.get("/onboard/candles", params={"interval": "4h"})).json() == four
+    assert (await b.client.get("/onboard/candles", params={"interval": "1h"})).json() == hourly
+    assert calls == [(3_600_000, 500), (14_400_000, 500)]
+    assert sorted(b.app.state.candles_caches) == ["1h", "4h"]
+
+
+async def test_a_source_without_volume_sends_five_columns(b):
+    from halo_trade.chain.base import Candle
+
+    bar = b.clock() - b.clock() % 3_600_000
+
+    async def plain(period_ms, limit):
+        return [Candle(bar, 1, 2, 1, 2)]
+
+    b.chain.live_candles = plain  # type: ignore[method-assign]
+    assert (await b.client.get("/onboard/candles")).json()["candles"] == [[bar, "1", "2", "1", "2"]]
+
+
 async def test_candles_are_rate_limited_per_client_with_the_usual_error_shape(b):
     set_hours(b, 200)
     for _ in range(onboarding.CANDLES_PER_MIN):
@@ -485,3 +560,84 @@ async def test_the_injective_backend_keeps_the_open_bar_only_on_the_live_read(mo
     backend = make(now_ms=now_ms)
     assert [candle.open_ms for candle in await backend.candles_1h(5)] == [bar - hour]
     assert [candle.open_ms for candle in await backend.live_candles_1h(5)] == [bar - hour, bar]
+
+
+async def test_the_chart_read_asks_the_chart_api_by_candle_length_and_keeps_volume(monkeypatch):
+    from decimal import Decimal
+
+    from halo_trade.chain.base import Candle, ChainUnavailable, ChartCandle
+    from tests.test_injective_unit import make
+
+    now_ms = 1_794_152_000_000
+    four = 14_400_000
+    bar = now_ms - now_ms % four
+    asked = []
+
+    class Http:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params):
+            asked.append(params["resolution"])
+            times = [(bar - four) // 1000, bar // 1000]
+            answer = {"t": times, "o": [1, 2], "h": [1, 2], "l": [1, 2], "c": [1, 2], "v": ["3.5", "nope"]}
+            return httpx.Response(200, json=answer, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr("halo_trade.chain.injective.httpx.AsyncClient", Http)
+    backend = make(now_ms=now_ms)
+    drawn = await backend.live_candles(four, 5)
+    assert asked == ["240"]
+    assert [type(candle) for candle in drawn] == [ChartCandle, ChartCandle]
+    assert [(candle.open_ms, candle.volume) for candle in drawn] == [(bar - four, Decimal("3.5")), (bar, None)]
+    await backend.live_candles(86_400_000, 5)
+    await backend.live_candles(900_000, 5)
+    assert asked == ["240", "D", "15"]
+    # What the agent reads is the same plain candle as before, with nothing about volume in it.
+    for plain in (*await backend.candles_1h(5), *await backend.candles_15m(5), *await backend.live_candles_1h(5)):
+        assert type(plain) is Candle and not hasattr(plain, "volume")
+    with pytest.raises(ChainUnavailable):
+        await backend.live_candles(7_200_000, 5)
+
+
+# ---------------------------------------------------------------- Injective's own candles
+async def test_injective_candles_are_named_and_quiet_bars_are_flat(b):
+    set_hours(b, 600)
+    body = (await b.client.get("/onboard/candles", params={"source": "injective"})).json()
+    assert body["ok"] is True and body["source"] == "injective" and body["source_network"] == "mainnet"
+    candles = body["candles"]
+    assert len(candles) == onboarding.CANDLE_LENGTHS["1h"][1]
+    times = [candle[0] for candle in candles]
+    assert times == list(range(times[0], times[0] + len(times) * 3_600_000, 3_600_000))
+    quiet = [candle for candle in candles if candle[5] == "0"]
+    assert quiet and all(candle[1] == candle[2] == candle[3] == candle[4] for candle in quiet)
+    # The usual chart is untouched, and each is cached apart.
+    usual = (await b.client.get("/onboard/candles")).json()
+    assert "source_network" not in usual and not [candle for candle in usual["candles"] if candle[5] == "0"]
+
+
+@pytest.mark.parametrize("value", ["binance", "Injective", "injective;", "chain"])
+async def test_an_unknown_candle_source_is_refused_without_a_chain_read(b, value):
+    calls = []
+
+    async def counted(period_ms, limit):
+        calls.append(period_ms)
+        return []
+
+    b.chain.native_candles = counted  # type: ignore[method-assign]
+    b.chain.live_candles = counted  # type: ignore[method-assign]
+    response = await b.client.get("/onboard/candles", params={"source": value})
+    assert response.status_code == 400 and response.json()["code"] == "BAD_SOURCE"
+    assert calls == []
+
+
+async def test_injective_candles_failing_are_empty_never_a_500(b):
+    set_hours(b, 200)
+    b.chain.fail_calls("native_candles", count=1)
+    body = (await b.client.get("/onboard/candles", params={"source": "injective", "interval": "4h"})).json()
+    assert body["candles"] == [] and body["mark"] is not None and body["source"] == "injective"

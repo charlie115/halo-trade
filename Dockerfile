@@ -15,10 +15,13 @@ FROM python:3.12-slim AS base
 WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
+# The stage's character packs (characters/README.md). The open copy has the README only.
+COPY characters ./characters
 RUN pip install --no-cache-dir -e .
 COPY --from=web /web/dist/ /app/src/halo_trade/static/
 ENV PYTHONUNBUFFERED=1
-RUN useradd -m app && mkdir -p /data && chown app /data
+# A fresh named volume takes the owner of the directory it is mounted on, so each one is made here.
+RUN useradd -m app && mkdir -p /data /archive /app-backup && chown app /data /archive /app-backup
 
 # The test image is the only one that takes the whole repo.
 FROM base AS test
@@ -33,4 +36,6 @@ FROM base
 USER app
 EXPOSE 8080
 # --no-proxy-headers: only HALO_TRUSTED_PROXY decides whether X-Forwarded-For is believed.
-CMD ["uvicorn", "halo_trade.api:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers"]
+# --ws-max-size: the page's only WebSocket message (/onboard/live) is under 256 bytes; the default
+# would buffer 16 MiB from any client before the app could refuse it.
+CMD ["uvicorn", "halo_trade.api:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers", "--ws-max-size", "4096"]

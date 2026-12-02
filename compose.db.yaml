@@ -1,0 +1,172 @@
+# The market database and its collector, beside the server. Always used together with compose.yaml
+# (and compose.deploy.yaml on the deployed host), never alone, and never with --remove-orphans.
+# Its three passwords are in .env.marketdb, not .env: the server reads all of .env into its own
+# environment and has no use for them. So every command with this file names both env files:
+#
+#   F="-p halo-trade --env-file .env --env-file .env.marketdb -f compose.yaml -f compose.deploy.yaml -f compose.db.yaml"
+#   docker compose $F up -d db db-backup collector lab shadow
+#
+# Migrations (first run, and after any new file in src/halo_trade/marketdb/migrations) and history:
+#
+#   docker compose $F --profile admin run --rm marketdb-admin migrate
+#   docker compose $F --profile admin run --rm marketdb-admin backfill
+#
+# .env.marketdb (mode 600, letters and digits only, they end up in connection URLs):
+# HALO_MARKETDB_OWNER_PASSWORD, HALO_MARKETDB_COLLECTOR_PASSWORD, HALO_MARKETDB_READER_PASSWORD,
+# HALO_MARKETDB_LAB_PASSWORD for the lab, and HALO_MARKETDB_LAB_SUBMIT_PASSWORD for its screens
+# (then `migrate` again to make their roles).
+# The database and its backup are on the internal network `marketdb` only: no port on the host and
+# no way out. The server joins it for backtests and the lab's screens with the read-only role, and
+# with halo_lab_submit, which can only queue a study or ask one to stop; the owner's, the
+# collector's and the lab worker's passwords never reach it. Deploying the server without this file leaves it off the
+# network, and its backtests read Binance's API instead.
+x-marketdb-image: &db-image timescale/timescaledb-ha:pg17@sha256:3f0b3f6bdf4912878444a36e6113a18346309583c4d1a61d81a0c511342a1afd
+
+services:
+  server:
+    networks: [default, marketdb]
+    environment:
+      HALO_MARKETDB_READ_URL: postgresql://halo_reader:${HALO_MARKETDB_READER_PASSWORD:?set HALO_MARKETDB_READER_PASSWORD in .env.marketdb}@db:5432/halo_market
+      # With no password the URL has none, and the lab's screens show results but queue nothing.
+      HALO_MARKETDB_LAB_SUBMIT_URL: postgresql://halo_lab_submit:${HALO_MARKETDB_LAB_SUBMIT_PASSWORD:-}@db:5432/halo_market
+
+  db:
+    networks: [marketdb]
+    image: *db-image
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: halo_market
+      POSTGRES_USER: halo_owner
+      POSTGRES_PASSWORD: ${HALO_MARKETDB_OWNER_PASSWORD:?set HALO_MARKETDB_OWNER_PASSWORD in .env.marketdb}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - effective_cache_size=3GB
+      - -c
+      - work_mem=32MB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - timescaledb.max_background_workers=8
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_min_duration_statement=2000
+    volumes: [halo-db:/home/postgres/pgdata]
+    shm_size: 1g
+    cpus: 4
+    mem_limit: 6g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U halo_owner -d halo_market"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  db-backup:
+    networks: [marketdb]
+    image: *db-image
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/opt/halo/db_backup.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: halo_owner
+      PGDATABASE: halo_market
+      PGPASSWORD: ${HALO_MARKETDB_OWNER_PASSWORD:?set HALO_MARKETDB_OWNER_PASSWORD in .env.marketdb}
+      BACKUP_DIR: /home/postgres/pgdata/backup
+    volumes:
+      # A directory the image already has, owned by its postgres user: a fresh volume there takes that
+      # owner. (A path the image lacks would come up owned by root, and the dump could not be written.)
+      - halo-db-backup:/home/postgres/pgdata/backup
+      - ./scripts/db_backup.sh:/opt/halo/db_backup.sh:ro
+    depends_on:
+      db: {condition: service_healthy}
+    cpus: 1
+    mem_limit: 1g
+
+  collector:
+    networks: [default, marketdb]
+    image: halo-trade-server:latest
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "halo_trade.marketdb", "collect"]
+    environment:
+      HALO_MARKETDB_URL: postgresql://halo_collector:${HALO_MARKETDB_COLLECTOR_PASSWORD:?set HALO_MARKETDB_COLLECTOR_PASSWORD in .env.marketdb}@db:5432/halo_market
+      HALO_ARCHIVE_DIR: /archive
+      HALO_MARKET_TICKER: ${HALO_MARKET_TICKER:-BTC/USDC PERP}
+      HALO_MARKETDB_EXTRA_TICKERS: ${HALO_MARKETDB_EXTRA_TICKERS:-ETH/USDC PERP}
+    volumes: [halo-archive:/archive:ro]
+    depends_on:
+      db: {condition: service_healthy}
+    cpus: 1
+    mem_limit: 512m
+
+  # The backtest lab's worker (docs/RUNBOOK.md 9e): studies from the queue in the database, apart from
+  # the server. On the database's network only: it reads market data and writes the lab's tables.
+  # Without HALO_MARKETDB_LAB_PASSWORD in .env.marketdb it cannot connect; start it once that is set.
+  lab:
+    image: halo-trade-server:latest
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "halo_trade.lab", "worker"]
+    environment:
+      HALO_LAB_DB_URL: postgresql://halo_lab:${HALO_MARKETDB_LAB_PASSWORD:-}@db:5432/halo_market
+      HALO_LAB_WORKERS: ${HALO_LAB_WORKERS:-10}
+      HALO_LAB_WORKER_NAME: lab
+      HALO_MARKET_TICKER: ${HALO_MARKET_TICKER:-BTC/USDC PERP}
+      # The lab replays with the server's wallet caps (docs/RUNBOOK.md 9f).
+      HALO_MAX_EQUITY_USD: ${HALO_MAX_EQUITY_USD:-400}
+      HALO_MAX_DEPOSIT_USD: ${HALO_MAX_DEPOSIT_USD:-200}
+    networks: [marketdb]
+    depends_on:
+      db: {condition: service_healthy}
+    cpus: 12
+    mem_limit: 8g
+
+  # The shadow book (docs/RUNBOOK.md 9g): the 20-day breakout followed on 15 coins with no orders.
+  # Reads Binance's and Injective's public market data, writes only the lab's tables (halo_lab).
+  shadow:
+    image: halo-trade-server:latest
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "halo_trade.lab", "shadow"]
+    environment:
+      HALO_LAB_DB_URL: postgresql://halo_lab:${HALO_MARKETDB_LAB_PASSWORD:-}@db:5432/halo_market
+    networks: [default, marketdb]
+    depends_on:
+      db: {condition: service_healthy}
+    cpus: 2
+    mem_limit: 2g
+
+  # One-off owner commands: migrate, backfill, quality, status. Not started by `up`.
+  marketdb-admin:
+    networks: [default, marketdb]
+    profiles: [admin]
+    image: halo-trade-server:latest
+    pull_policy: never
+    entrypoint: ["python", "-m", "halo_trade.marketdb"]
+    environment:
+      HALO_MARKETDB_OWNER_URL: postgresql://halo_owner:${HALO_MARKETDB_OWNER_PASSWORD:?set HALO_MARKETDB_OWNER_PASSWORD in .env.marketdb}@db:5432/halo_market
+      HALO_MARKETDB_URL: postgresql://halo_collector:${HALO_MARKETDB_COLLECTOR_PASSWORD:?set HALO_MARKETDB_COLLECTOR_PASSWORD in .env.marketdb}@db:5432/halo_market
+      HALO_MARKETDB_READ_URL: postgresql://halo_reader:${HALO_MARKETDB_READER_PASSWORD:?set HALO_MARKETDB_READER_PASSWORD in .env.marketdb}@db:5432/halo_market
+      HALO_MARKETDB_COLLECTOR_PASSWORD: ${HALO_MARKETDB_COLLECTOR_PASSWORD}
+      HALO_MARKETDB_READER_PASSWORD: ${HALO_MARKETDB_READER_PASSWORD}
+      HALO_MARKETDB_LAB_PASSWORD: ${HALO_MARKETDB_LAB_PASSWORD:-}
+      HALO_MARKETDB_LAB_SUBMIT_PASSWORD: ${HALO_MARKETDB_LAB_SUBMIT_PASSWORD:-}
+      HALO_ARCHIVE_DIR: /archive
+      HALO_MARKET_TICKER: ${HALO_MARKET_TICKER:-BTC/USDC PERP}
+      HALO_MARKETDB_EXTRA_TICKERS: ${HALO_MARKETDB_EXTRA_TICKERS:-ETH/USDC PERP}
+    volumes: [halo-archive:/archive:ro]
+    depends_on:
+      db: {condition: service_healthy}
+
+volumes:
+  halo-db: {}
+  halo-db-backup: {}
+
+networks:
+  marketdb:
+    internal: true

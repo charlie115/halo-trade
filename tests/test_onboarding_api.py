@@ -149,20 +149,24 @@ async def test_agent_view_before_starting(b):
         "halted_by_operator": False, "status": "paused",
         "market": None,
         "preset": None,
-        "tuning": None, "custom": False, "settings": None,
+        "tuning": None, "custom": False, "shared": None, "settings": None,
         "next_run_ms": None,
         "now_ms": b.clock(),
         "last_checked_ms": None,
         "explorer_tx": onboarding.NETWORKS["testnet"]["explorer_tx"],
+        "explorer_api": onboarding.NETWORKS["testnet"]["explorer_api"],
         "run": None,
+        "stopped": None,
         "position": None,
         "daily_loss": {"used_usd": "0", "limit_usd": "9.00"},
+        "equity_usd": "150.00",
         "performance": None,
         "stats": dict.fromkeys(onboarding.STAT_KEYS),
         "memory": {"cases": 0, "lessons": [], "playbook": []},
         "decisions": [],
         "trades": [],
         "telegram": {"available": False, "linked": False, "display": None},
+        "record": {"public": False, "path": f"/record/{wallet.address.lower()}"},
     }
 
 
@@ -414,6 +418,43 @@ async def test_a_stopped_run_ends_at_its_recorded_equity(b):
     assert Decimal(body["net_usd"]) == Decimal("-2.5")
 
 
+async def test_a_trade_left_open_at_the_stop_counts_when_it_closes_later(b):
+    """Stopped with a position open, then closed by the owner (or its stop-loss): that trade is the
+    run's. The run ends at that close, with the account's value since, net of transfers."""
+    wallet, session = await b.started()
+    start = run_of(b, wallet)["started_ms"]
+    user_id = b.user(wallet)["id"]
+    b.clock.advance(5 * MINUTE)
+    await b.client.post("/onboard/pause", json=await b.proof(wallet, "pause"))
+    stopped = run_of(b, wallet)["stopped_ms"]
+    b.ctx.db.execute("UPDATE strategy_runs SET end_equity='149.91' WHERE user_id=?", (user_id,))
+    b.ctx.db.execute(
+        "INSERT INTO trades(user_id,side,quantity,entry_price,exit_price,pnl_usd,close_reason,opened_ms,closed_ms) VALUES(?,?,?,?,?,?,?,?,?)",
+        (user_id, "long", "0.0026", "60006", "59994", "-0.19", "user", start + MINUTE, stopped + 2 * MINUTE),
+    )
+    b.clock.advance(10 * MINUTE)
+    b.chain.withdraw(onboarding.subaccount_id(wallet.address.lower()), Decimal("0.19"))
+    body = await performance(b, wallet, session)
+    assert body["active"] is False and body["settled"] is True
+    assert body["until_ms"] == stopped + 2 * MINUTE and body["trades"] == 1
+    assert Decimal(body["equity"]) == Decimal("149.81") and Decimal(body["net_usd"]) == Decimal("-0.19")
+    stats = (await b.agent(wallet, session)).json()["stats"]
+    assert stats["trades"] == 1 and stats["losses"] == 1
+
+
+async def test_a_trade_closed_before_the_stop_does_not_move_the_end(b):
+    wallet, session = await b.started()
+    start = run_of(b, wallet)["started_ms"]
+    b.ctx.db.execute(
+        "INSERT INTO trades(user_id,side,quantity,entry_price,exit_price,pnl_usd,close_reason,opened_ms,closed_ms) VALUES(?,?,?,?,?,?,?,?,?)",
+        (b.user(wallet)["id"], "long", "0.01", "60000", "60500", "5", "take_profit", start + MINUTE, start + 2 * MINUTE),
+    )
+    b.clock.advance(5 * MINUTE)
+    await b.client.post("/onboard/pause", json=await b.proof(wallet, "pause"))
+    body = await performance(b, wallet, session)
+    assert body["settled"] is False and body["until_ms"] == run_of(b, wallet)["stopped_ms"]
+
+
 async def test_a_run_that_stopped_without_a_final_read_has_no_result(b):
     wallet, session = await b.started()
     await b.client.post("/onboard/pause", json=await b.proof(wallet, "pause"))
@@ -468,6 +509,8 @@ async def test_the_config_carries_the_plan_from_settings(b):
         "decision_interval_s": b.ctx.settings.decision_interval_s,
         "risk_per_trade": str(risk.risk_per_trade),
         "daily_loss": str(risk.daily_loss),
+        "max_drawdown": str(risk.max_drawdown),
+        "max_leverage": str(risk.max_leverage),
     }
 
 

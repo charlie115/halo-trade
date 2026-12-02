@@ -71,6 +71,7 @@ class MarketInfo:
     taker_fee: Decimal
     maker_fee: Decimal
     initial_margin_ratio: Decimal
+    quote_decimals: int = 6  # the indexer gives prices, fees and profit in the quote token's smallest unit
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,38 @@ class Candle:
 
 
 @dataclass(frozen=True)
+class ChartCandle(Candle):
+    """A candle for the page's chart. The agent reads plain `Candle`s, which carry no volume."""
+
+    volume: Optional[Decimal] = None
+
+
+def fill_quiet_bars(candles: Sequence[Candle], period_ms: int, now_ms: int, limit: int) -> list[ChartCandle]:
+    """A chart built from trades has no bar for a stretch with no trade. For the page, each missing
+    bar up to the one now open becomes a flat bar at the last close with no volume, so the time axis
+    stays even and a quiet stretch reads as quiet rather than as a jump. Only drawn, never decided on.
+    The bars keep the source's own alignment: nothing here assumes where a day or 4 hours start."""
+    rows = sorted(candles, key=lambda candle: candle.open_ms)
+    out: list[ChartCandle] = []
+
+    def flat(open_ms: int, close: Decimal) -> ChartCandle:
+        return ChartCandle(open_ms, close, close, close, close, Decimal(0))
+
+    # Bars older than the newest `limit` are cut anyway, so a long quiet stretch is not filled from its start.
+    horizon = now_ms - (limit + 1) * period_ms
+    for row, after in zip(rows, [*rows[1:], None]):
+        out.append(ChartCandle(row.open_ms, row.open, row.high, row.low, row.close, getattr(row, "volume", None)))
+        until = after.open_ms if after is not None else now_ms + 1  # the last one runs to the bar now open
+        open_ms = row.open_ms + period_ms
+        if open_ms < horizon:
+            open_ms += -(-(horizon - open_ms) // period_ms) * period_ms
+        while open_ms < until:
+            out.append(flat(open_ms, row.close))
+            open_ms += period_ms
+    return out[-limit:]
+
+
+@dataclass(frozen=True)
 class Position:
     side: Side
     quantity: Decimal
@@ -114,6 +147,18 @@ class RestingOrder:
     trigger_price: Optional[Decimal]
     worst_price: Decimal
     reduce_only: bool
+
+
+@dataclass(frozen=True)
+class Fill:
+    """One execution as the chain's indexer reports it, amounts in the quote currency. `cid` is the
+    client order id of the order that was filled, and `pnl` the chain's own figure for the fill."""
+
+    subaccount_id: str
+    cid: str
+    pnl: Decimal
+    fee: Decimal
+    at_ms: int
 
 
 @dataclass(frozen=True)
@@ -146,6 +191,7 @@ class SignedTx:
     signer: str
     sequence: int
     timeout_height: int
+    memo: str = ""  # signed with the tx: a decision receipt's hash (receipts.py), or empty
 
 
 @dataclass(frozen=True)
@@ -173,6 +219,15 @@ class ChainBackend(Protocol):
     async def live_candles_1h(self, limit: int) -> list[Candle]:
         """Hourly candles including the bar still open, oldest first. For the page's chart only."""
         ...
+    async def live_candles(self, period_ms: int, limit: int) -> list[Candle]:
+        """Candles of one length including the bar still open, oldest first, with volume where the
+        source has it. For the page's chart only: nothing the agent decides on reads these."""
+        ...
+    async def native_candles(self, period_ms: int, limit: int) -> list[Candle]:
+        """The market's own candles on Injective, for the page's chart only: from mainnet on a testnet
+        server (the testnet market barely trades), with a stretch that had no trade drawn flat by
+        `fill_quiet_bars`. `native_candle_network` names where they came from."""
+        ...
     async def account(self, granter: str, subaccount_id: str) -> Account: ...
     async def check_grant(self, granter: str, subaccount_id: str) -> GrantStatus: ...
     async def grantee_balance_inj(self) -> Decimal: ...
@@ -183,6 +238,7 @@ class ChainBackend(Protocol):
         subaccount_id: str,
         orders: Sequence[OrderRequest],
         cancels: Sequence[RestingOrder] = (),
+        memo: str = "",
     ) -> SignedTx:
         """Sign exactly once with an explicit timeout_height read fresh for this tx.
 

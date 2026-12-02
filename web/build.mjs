@@ -1,7 +1,7 @@
 // Bundles the page into dist/. Every asset is content-hashed, no script is loaded at runtime
 // from outside this site.
 import { build } from "esbuild";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,9 +25,13 @@ function pinned(name, pattern) {
   return value;
 }
 
+// The agent's face (character art is served by the server, the drawing code is pokki-lounge's) stays
+// out of the open copy, which builds against a stand-in that shows no face.
+const face = existsSync(resolve(root, "src/face/index.js")) ? "./src/face/index.js" : "./src/face-none.js";
 const result = await build({
   absWorkingDir: root,
-  entryPoints: ["src/main.js", "src/stats.js", "src/app.css"],
+  entryPoints: ["src/main.js", "src/stats.js", "src/lab.js", "src/record.js", "src/strategy.js", "src/app.css", "src/lab.css", "src/record.css", "src/strategy.css"],
+  alias: { "@halo/face": face },
   outdir: "dist/assets",
   bundle: true,
   minify: true,
@@ -52,7 +56,13 @@ for (const [path, meta] of Object.entries(result.metafile.outputs)) {
   const file = path.split("/").pop();
   if (meta.entryPoint.endsWith("main.js")) names.MAIN_JS = `/assets/${file}`;
   if (meta.entryPoint.endsWith("stats.js")) names.STATS_JS = `/assets/${file}`;
+  if (meta.entryPoint.endsWith("src/lab.js")) names.LAB_JS = `/assets/${file}`;
+  if (meta.entryPoint.endsWith("src/record.js")) names.RECORD_JS = `/assets/${file}`;
+  if (meta.entryPoint.endsWith("record.css")) names.RECORD_CSS = `/assets/${file}`;
+  if (meta.entryPoint.endsWith("src/strategy.js")) names.STRATEGY_JS = `/assets/${file}`;
+  if (meta.entryPoint.endsWith("strategy.css")) names.STRATEGY_CSS = `/assets/${file}`;
   if (meta.entryPoint.endsWith("app.css")) names.CSS = `/assets/${file}`;
+  if (meta.entryPoint.endsWith("lab.css")) names.LAB_CSS = `/assets/${file}`;
 }
 
 // The theme script is a classic script in <head>, so it is built apart from the module graph.
@@ -74,7 +84,7 @@ names.THEME_JS = `/assets/${Object.keys(theme.metafile.outputs)[0].split("/").po
 
 names.FAVICON = `data:image/svg+xml;base64,${readFileSync(resolve(root, "src/assets/mark.svg")).toString("base64")}`;
 
-for (const page of ["index.html", "stats.html"]) {
+for (const page of ["index.html", "stats.html", "lab.html", "record.html", "strategy.html"]) {
   let html = readFileSync(resolve(root, "src", page), "utf-8");
   for (const [key, value] of Object.entries(names)) html = html.replaceAll(`{{${key}}}`, value);
   writeFileSync(resolve(outdir, page), html);

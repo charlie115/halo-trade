@@ -10,3 +10,13 @@ web/dist/
 docs/private/
 compose.deploy.yaml
 .public/
+.env.*
+!.env.example
+
+# A portrait character's drawn frames and Codex logs (characters/<id>/src/README.md): large, made again on demand.
+characters/*/src/raw/
+characters/*/src/logs/
+characters/*/src/cand/
+# Live2D work: the Codex part images, the layered PSD and psd2live's editable .cmo3 (src/live2d/README.md).
+characters/*/src/live2d/raw/
+characters/*/src/live2d/out/

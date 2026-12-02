@@ -18,11 +18,11 @@ def empty_bids_after_entry(env) -> None:
     real = env.chain.build_and_sign
     emptied = {"done": False}
 
-    async def build(granter, sub, orders, cancels=()):
+    async def build(granter, sub, orders, cancels=(), memo=""):
         if any(o.kind is OrderKind.STOP for o in orders) and not emptied["done"]:
             emptied["done"] = True
             env.chain.set_book_depth(bid=D("0"))
-        return await real(granter, sub, orders, cancels)
+        return await real(granter, sub, orders, cancels, memo)
 
     env.chain.build_and_sign = build  # type: ignore[method-assign]
 

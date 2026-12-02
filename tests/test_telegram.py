@@ -489,6 +489,24 @@ async def test_strangers_take_no_queue_slot_so_an_owners_pause_lands(bot):
     assert bot.status_of(user) == "paused"
 
 
+async def test_any_private_chat_can_ask_for_its_own_number_and_nothing_else_changes(bot):
+    db = bot.env.ctx.db
+    before = db.total_changes
+    await bot.say(600, "/chatid")
+    await bot.say(600, "/chatid@" + BOT)
+    assert db.total_changes == before
+    user = linked(bot)
+    await bot.say(500, "/chatid")  # a linked chat gets the same answer, and its wallet is untouched
+    await bot.worker.flush()
+    assert bot.tg.texts(600) == [telegram.CHAT_NUMBER.format(chat_id=600)] * 2
+    assert bot.tg.texts(500) == ["This chat's number is 500."]
+    assert bot.status_of(user) == "active"
+    # A group is not answered at all, as before.
+    await bot.say(-100123, "/chatid", chat_type="group")
+    await bot.worker.flush()
+    assert bot.tg.texts(-100123) == []
+
+
 async def test_the_stranger_map_is_bounded(bot, monkeypatch):
     monkeypatch.setattr(telegram, "BOUNDED_MAP_MAX", 10)
     for i in range(50):
@@ -1285,19 +1303,16 @@ def test_the_default_http_client_follows_no_redirects(env):
     assert worker._http.follow_redirects is False
 
 
-async def test_old_rows_are_purged_after_seven_days(bot):
+async def test_old_telegram_rows_are_purged_after_seven_days(bot):
     user = linked(bot)
     db, now = bot.env.ctx.db, bot.env.clock()
     old = now - telegram.PURGE_AGE_MS - 1
-    db.execute("INSERT INTO chat_turns(user_id,role,content,created_ms) VALUES(?,'user','old',?)", (user.id, old))
-    db.execute("INSERT INTO chat_turns(user_id,role,content,created_ms) VALUES(?,'user','new',?)", (user.id, now))
     db.execute("INSERT INTO telegram_seen_updates(update_id,created_ms) VALUES(1,?)", (old,))
     db.execute("INSERT INTO telegram_seen_updates(update_id,created_ms) VALUES(2,?)", (now,))
     db.execute("INSERT INTO telegram_outbox(user_id,kind,text,created_ms,sent_ms) VALUES(?,'reply','x',?,?)", (user.id, old, old))
     db.execute("INSERT INTO telegram_outbox(user_id,kind,text,attempts,dropped_ms,created_ms) VALUES(?,'reply','y',8,?,?)", (user.id, old, old))
     db.execute("INSERT INTO telegram_link_codes(code_hash,user_id,expires_ms) VALUES('h',?,?)", (user.id, old))
     await bot.worker.flush()
-    assert [r["content"] for r in db.execute("SELECT content FROM chat_turns")] == ["new"]
     assert [r["update_id"] for r in db.execute("SELECT update_id FROM telegram_seen_updates")] == [2]
     assert db.execute("SELECT COUNT(*) FROM telegram_outbox").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM telegram_link_codes").fetchone()[0] == 0
@@ -1587,7 +1602,7 @@ async def test_the_daily_summary_counts_what_happened_yesterday(bot):
     day = at_start_of_day(bot)
     for _ in range(3):
         decision_row(bot, user, "hold", created_ms=day)
-    decision_row(bot, user, "entered", side="long", created_ms=day)
+    decision_row(bot, user, "entered", side="long", created_ms=day, reason="The 1h and 4h trends agree and funding is not crowded.")
     decision_row(bot, user, "no_decision", code="LLM_TIMEOUT", created_ms=day)
     bot.env.ctx.db.execute(
         "INSERT INTO trades(user_id,side,quantity,entry_price,exit_price,pnl_usd,close_reason,opened_ms,closed_ms) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -1596,7 +1611,23 @@ async def test_the_daily_summary_counts_what_happened_yesterday(bot):
     await bot.worker.flush()
     rows = [row for row in bot.outbox(user) if row["kind"] == "daily_summary"]
     assert len(rows) == 1
-    assert rows[0]["text"] == "Yesterday (UTC): 4 checks, 1 trade closed, about +$1.24, 1 check failed."
+    base = bot.env.ctx.settings.public_base_url.rstrip("/")
+    assert rows[0]["text"] == (
+        "Yesterday (UTC): 4 checks, 1 trade closed, about +$1.24, 1 check failed.\n"
+        "Main move: it opened a long. Why: The 1h and 4h trends agree and funding is not crowded.\n"
+        f"Every decision and its reason: {base}/#overview"
+    )
+
+
+async def test_the_daily_summary_cuts_a_long_reason_to_one_line(bot):
+    user = linked(bot)
+    day = at_start_of_day(bot)
+    decision_row(bot, user, "closed", side="short", created_ms=day, reason="word " * 80)
+    await bot.worker.flush()
+    text = [row for row in bot.outbox(user) if row["kind"] == "daily_summary"][0]["text"]
+    why = text.split("\n")[1]
+    assert why.startswith("Main move: it closed its short. Why: word word")
+    assert why.endswith("\u2026") and len(why) < 220
 
 
 async def test_the_daily_summary_goes_out_once_per_day(bot):

@@ -1,0 +1,109 @@
+/* An account's public record (/record/<address>), on app.css's tokens, cards and seal. The seal is
+   the one loud thing: grey and open while the page is still checking, closed in the brand orange
+   once Injective's own copy of the fingerprint matches. Everything under it is a ledger: quiet
+   rows, numbers in tabular figures, money signed and in its colour. No inline styles. */
+
+.record-page { max-width: 64rem; gap: 1.5rem; }
+.record-page .gain { color: var(--gain); }
+.record-page .loss { color: var(--loss); }
+.record-page code { font-family: var(--mono); font-size: 0.9em; }
+
+.record-proof { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.5rem clamp(1.5rem, 4vw, 3rem); align-items: center; padding: 1.5rem 0 0.5rem; }
+.record-seal { display: grid; place-items: center; width: clamp(7rem, 16vw, 11rem); aspect-ratio: 1; }
+.record-seal .seal-lg { width: 100%; height: 100%; }
+.record-seal:empty { border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line); }
+.record-claim { display: grid; gap: 0.75rem; min-width: 0; }
+.record-claim h1 { font-size: var(--fs-hero); font-weight: 600; line-height: var(--lh-tight); letter-spacing: var(--track-display); }
+.record-account { color: var(--ink-3); font-size: var(--fs-meta); }
+.record-claim .lede { max-width: 36rem; font-size: var(--fs-body); }
+
+/* The three checks, in the order they are made. A tick is ink; only a mismatch takes a colour. */
+.record-checks { display: grid; gap: 0.5rem; margin: 0.25rem 0 0; padding: 0; list-style: none; }
+.record-checks li { position: relative; max-width: 44rem; padding-left: 1.875rem; color: var(--ink); line-height: var(--lh-body); }
+.record-checks li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1.25rem;
+  height: 1.5rem;
+  background: currentColor;
+  -webkit-mask: var(--icon-check) center / 1.25rem no-repeat;
+  mask: var(--icon-check) center / 1.25rem no-repeat;
+}
+.record-checks li[data-state="wait"] { color: var(--ink-3); }
+.record-checks li[data-state="wait"]::before { -webkit-mask-image: var(--icon-clock); mask-image: var(--icon-clock); }
+.record-checks li[data-state="open"] { color: var(--ink-2); }
+.record-checks li[data-state="open"]::before { -webkit-mask-image: var(--icon-dash); mask-image: var(--icon-dash); }
+.record-checks li[data-state="bad"] { color: var(--loss); font-weight: 500; }
+.record-checks li[data-state="bad"]::before { -webkit-mask-image: var(--icon-cross); mask-image: var(--icon-cross); }
+.record-link { color: inherit; text-decoration: underline; text-decoration-color: var(--ink-3); text-underline-offset: 0.2em; white-space: nowrap; }
+.record-link:hover { text-decoration-color: currentColor; }
+
+.record-testnet { max-width: 44rem; }
+.record-runs { display: grid; gap: 1.5rem; }
+.record-runs:empty { display: none; }
+.run-result { font-variant-numeric: tabular-nums; }
+.run-stats dd { white-space: nowrap; }
+.run-strategy > summary { gap: 0.375rem; }
+.run-print { color: var(--ink-2); font-size: var(--fs-meta); }
+.run-strategy .receipt-facts dd { color: var(--ink); }
+
+/* One trade a row: when, what, at what prices, how it ended, and the result. A row opens onto the
+   decision behind it and the fills Injective lists for it. */
+.record-row { display: grid; grid-template-columns: 7.5rem minmax(7rem, 9rem) minmax(0, 1fr) minmax(8rem, 12rem) 6.5rem; gap: 0.25rem 1.25rem; align-items: center; }
+.record-head { margin: 0.25rem 0 -0.5rem; padding: 0 0.75rem 0.5rem; border-bottom: 1px solid var(--line); color: var(--ink-3); font-size: var(--fs-micro); font-weight: 500; }
+.record-head span:last-child { text-align: right; }
+.record-trades { display: grid; margin: 0 -0.75rem; padding: 0; list-style: none; }
+.record-trades > li + li { border-top: 1px solid var(--line); }
+.record-trade > summary { padding: 0.75rem 1.5rem; border-radius: var(--r-md); list-style: none; cursor: pointer; transition: background var(--m-fast); }
+.record-trade > summary::-webkit-details-marker { display: none; }
+.record-trade > summary:hover,
+.record-trade[open] > summary { background: var(--tint-1); }
+.record-trade time,
+.record-fill time { color: var(--ink-3); font-size: var(--fs-meta); }
+.record-path { color: var(--ink-2); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.record-ended { color: var(--ink); font-size: var(--fs-meta); font-weight: 500; }
+.record-trade[data-flagged] .record-ended::before { content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.5rem; border-radius: 50%; background: var(--note); }
+.record-trade .trade-result { font-variant-numeric: tabular-nums; }
+.record-detail { display: grid; gap: 0.5rem; padding: 0.75rem 1.5rem 1.25rem; }
+.record-decision { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; color: var(--ink-2); }
+.record-lock { color: var(--ink-2); }
+.record-lock.loss { color: var(--loss); font-weight: 500; }
+.record-label { margin-top: 0.5rem; color: var(--ink-3); font-size: var(--fs-micro); font-weight: 500; }
+.record-reason { max-width: 40rem; color: var(--ink); overflow-wrap: anywhere; }
+
+.record-fills { display: grid; margin: 0; padding: 0; list-style: none; }
+.record-fill { display: grid; grid-template-columns: 7.5rem 10rem minmax(8rem, 1fr) 5.5rem 6.5rem minmax(0, auto); gap: 0.25rem 1.25rem; align-items: baseline; padding: 0.375rem 0; font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+.record-fill + .record-fill { border-top: 1px solid var(--line); }
+.record-fill-kind { color: var(--ink); font-weight: 500; }
+.record-fill-deal { color: var(--ink-2); white-space: nowrap; }
+.record-fill-pnl { text-align: right; }
+.record-fill-fee { color: var(--ink-3); white-space: nowrap; }
+.record-fill-id { color: var(--ink-3); font-size: var(--fs-micro); text-align: right; overflow-wrap: anywhere; }
+
+.record-how > p,
+.record-how > ul { max-width: 44rem; color: var(--ink-2); line-height: var(--lh-body); }
+.record-how a { color: var(--ink); }
+.record-none p { max-width: 36rem; }
+.record-none a { color: var(--ink); }
+
+@media (max-width: 47.99rem) {
+  .record-proof { grid-template-columns: minmax(0, 1fr); padding-top: 0.5rem; }
+  .record-seal { width: 6rem; }
+  .record-head { display: none; }
+  .record-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .record-trade > summary { padding: 0.75rem; }
+  .record-row > time { grid-column: 1; }
+  .record-row > .trade-result { grid-row: 1; grid-column: 2; }
+  .record-row > .trade-side { grid-column: 1; }
+  .record-row > .record-ended { grid-row: 2; grid-column: 2; justify-self: end; text-align: right; }
+  .record-row > .record-path { grid-column: 1 / -1; }
+  .record-detail { padding: 0.5rem 0.75rem 1rem; }
+  .run-stats dd { font-size: var(--fs-title); }
+  .record-fill { grid-template-columns: minmax(0, 1fr) auto; }
+  .record-fill-kind,
+  .record-fill-pnl { justify-self: end; }
+  .record-fill-fee { grid-row: 3; grid-column: 2; justify-self: end; }
+  .record-fill-id { grid-row: 3; grid-column: 1; text-align: left; }
+}

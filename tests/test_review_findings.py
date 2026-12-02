@@ -79,10 +79,10 @@ async def test_p01_non_chain_exception_placing_stop_must_still_end_protected_or_
     user, _ = env.add_user()
     real_build = env.chain.build_and_sign
 
-    async def build(granter, sub, orders, cancels=()):
+    async def build(granter, sub, orders, cancels=(), memo=""):
         if any(o.kind is OrderKind.STOP for o in orders):
             raise ValueError("stop and take orders need a positive trigger price")
-        return await real_build(granter, sub, orders, cancels)
+        return await real_build(granter, sub, orders, cancels, memo)
 
     env.chain.build_and_sign = build  # type: ignore[method-assign]
     preview = await env.preview(user)
@@ -99,10 +99,10 @@ async def test_p01_flatten_after_stop_errors_is_verified_and_reported(env):
     user, _ = env.add_user()
     real_build = env.chain.build_and_sign
 
-    async def build(granter, sub, orders, cancels=()):
+    async def build(granter, sub, orders, cancels=(), memo=""):
         if any(o.kind is OrderKind.STOP for o in orders):
             raise KeyError("response field missing")
-        return await real_build(granter, sub, orders, cancels)
+        return await real_build(granter, sub, orders, cancels, memo)
 
     env.chain.build_and_sign = build  # type: ignore[method-assign]
     out = await env.enter(user)
@@ -1190,7 +1190,8 @@ async def test_c6_real_backend_reads_the_fee_denom_balance():
 
 
 async def test_c5_deposit_gas_is_above_the_measured_use():
-    assert load_script("testnet_setup").GAS_DEPOSIT_TX == 350_000
+    # Two real deposits on testnet on 2026-11-10 used 304,457 and 319,798.
+    assert load_script("testnet_setup").GAS_DEPOSIT_TX >= 319_798 * 5 // 4
 
 
 # ---------------------------------------------------------------- C7 min notional at worst price
@@ -1384,10 +1385,10 @@ async def test_p01_order_the_backend_refuses_counts_as_stop_not_placed(env):
     user, _ = env.add_user()
     real_build = env.chain.build_and_sign
 
-    async def build(granter, sub, orders, cancels=()):
+    async def build(granter, sub, orders, cancels=(), memo=""):
         if any(o.kind is OrderKind.STOP for o in orders):
             raise OrderRefused("stop and take orders need a positive trigger price")
-        return await real_build(granter, sub, orders, cancels)
+        return await real_build(granter, sub, orders, cancels, memo)
 
     env.chain.build_and_sign = build  # type: ignore[method-assign]
     out = await env.enter(user)

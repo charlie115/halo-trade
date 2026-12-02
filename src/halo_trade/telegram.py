@@ -27,7 +27,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import account_view, alerts, notify, plugin
+from . import account_view, alerts, notify, plugin, runs
 from .chain.base import ChainUnavailable
 from .context import AppContext
 from .contracts import CloseIn, ErrorCode, Outcome
@@ -101,6 +101,7 @@ TRADE_KINDS = (
     "agent_flattened",
 )
 
+CHAT_NUMBER = "This chat's number is {chat_id}."
 NOT_LINKED = "This chat is not connected to a wallet. Open the site, connect your wallet and follow the Telegram link there."
 BAD_CODE = "That link is wrong or has expired. Open the site and get a new Telegram link."
 OTHER_WALLET = "This chat is already connected to another wallet. Send /unlink here first."
@@ -124,9 +125,9 @@ HELP = (
 UNKNOWN_COMMAND = "I do not know that command. /help lists what I can do."
 NO_ASSISTANT = "The assistant is not part of this build. /help lists the commands that work."
 TEXT_ONLY = "I can only read text messages. /help lists what I can do."
-BUSY = "I am busy right now. Please try again in a minute."
-SLOW_DOWN = "Slow down, please: too many messages this minute. /pause and /unlink still work."
-SOMETHING_WRONG = "Something went wrong on my side. Please try again in a minute."
+BUSY = "I am busy right now. Try again in a minute."
+SLOW_DOWN = "Too many messages this minute. /pause and /unlink still work."
+SOMETHING_WRONG = "Something went wrong on my side. Try again in a minute."
 PAUSED = "Paused. The agent will make no new decisions. Any open position stays with its on-chain stop. /close closes it now. Start the agent again on the site."
 ALREADY_PAUSED = "The agent is already paused. Any open position stays with its on-chain stop. /close closes it now."
 CLOSE_PROMPT = "Close your position at market now? This cannot be undone."
@@ -367,6 +368,11 @@ async def _accept(ctx: AppContext, update: dict[str, Any], chat_id: str) -> None
         data = account_view.clean_text(callback.get("data"))
         if data.startswith(CONNECT_PREFIX) and await _connect(ctx, gate, callback, chat_id, data[len(CONNECT_PREFIX):], now):
             return
+    elif _parse_command(account_view.clean_text(update["message"].get("text")))[0] == "/chatid":
+        # Any chat may ask for its own number: the operator names the chat that gets alerts by it.
+        if gate.allow_message(chat_id, now):
+            gate.direct.append(("sendMessage", _message_payload(chat_id, CHAT_NUMBER.format(chat_id=chat_id))))
+        return
     user = _linked_user(ctx, chat_id)
     if user is None:
         await _from_stranger(ctx, gate, update, chat_id, now)
@@ -445,13 +451,10 @@ async def _apply_now(ctx: AppContext, gate: _Gate, update: dict[str, Any], user:
 def _pause_wallet(db: Any, user_id: int, now: int) -> str:
     """Database only. End equity is the last snapshot, because the chain may be down."""
     changed = db.execute("UPDATE users SET status='paused' WHERE id=? AND status='active'", (user_id,)).rowcount == 1
-    run = db.execute("SELECT id FROM strategy_runs WHERE user_id=? AND status='active'", (user_id,)).fetchone()
-    if run is not None:
+    run_id = runs.stop(db, user_id, "telegram", now)
+    if run_id is not None:
         snapshot = db.execute("SELECT equity FROM equity_snapshots WHERE user_id=? ORDER BY ts_ms DESC LIMIT 1", (user_id,)).fetchone()
-        db.execute(
-            "UPDATE strategy_runs SET status='stopped', stop_reason='telegram', stopped_ms=?, end_equity=? WHERE id=?",
-            (now, snapshot["equity"] if snapshot else None, run["id"]),
-        )
+        db.execute("UPDATE strategy_runs SET end_equity=? WHERE id=?", (snapshot["equity"] if snapshot else None, run_id))
     return PAUSED if changed else ALREADY_PAUSED
 
 
@@ -986,7 +989,7 @@ class TelegramWorker:
         self._summary_day = today
         rows = self.ctx.db.execute("SELECT l.user_id FROM telegram_links l JOIN users u ON u.id=l.user_id WHERE u.status<>'revoked'").fetchall()
         for row in rows:
-            text = _daily_summary(self.ctx.db, row["user_id"], (today - 1) * DAY_MS, today * DAY_MS)
+            text = _daily_summary(self.ctx.db, row["user_id"], (today - 1) * DAY_MS, today * DAY_MS, self.ctx.settings.public_base_url)
             if text is not None:
                 await notify.enqueue(self.ctx, row["user_id"], "daily_summary", text, dedupe_key=f"daily_summary:{row['user_id']}:{today - 1}")
 
@@ -997,16 +1000,22 @@ class TelegramWorker:
         self._next_purge_ms = now + PURGE_INTERVAL_MS
         cutoff = now - PURGE_AGE_MS
         async with _write_tx(self.ctx) as db:
-            db.execute("DELETE FROM chat_turns WHERE created_ms<?", (cutoff,))
+            # Chat messages are purged by the watcher, which runs with no bot configured.
             db.execute("DELETE FROM telegram_seen_updates WHERE created_ms<?", (cutoff,))
             db.execute("DELETE FROM telegram_link_codes WHERE expires_ms<=?", (now,))
             db.execute("DELETE FROM telegram_outbox WHERE created_ms<?", (cutoff,))
 
 
-def _daily_summary(db: Any, user_id: int, start_ms: int, end_ms: int) -> Optional[str]:
-    """Codes and counts only. None when all the agent did was look: holds are not news."""
+SUMMARY_WHY_CHARS = 160  # the main decision's reason, cut to a line a phone shows whole
+MAIN_MOVE_WORDS = {"entered": "opened a {side}", "closed": "closed its {side}"}
+
+
+def _daily_summary(db: Any, user_id: int, start_ms: int, end_ms: int, base_url: Optional[str] = None) -> Optional[str]:
+    """The day in counts, then the day's main move and the agent's own reason for it, and where to read
+    the rest. None when all the agent did was look: holds are not news. Plain text: nothing is parsed."""
     decisions = db.execute(
-        "SELECT outcome FROM agent_decisions WHERE user_id=? AND created_ms>=? AND created_ms<?", (user_id, start_ms, end_ms)
+        "SELECT outcome, side, reason FROM agent_decisions WHERE user_id=? AND created_ms>=? AND created_ms<? ORDER BY created_ms, id",
+        (user_id, start_ms, end_ms),
     ).fetchall()
     trades = db.execute(
         "SELECT pnl_usd FROM trades WHERE user_id=? AND closed_ms IS NOT NULL AND closed_ms>=? AND closed_ms<?", (user_id, start_ms, end_ms)
@@ -1022,7 +1031,18 @@ def _daily_summary(db: Any, user_id: int, start_ms: int, end_ms: int) -> Optiona
         parts.append("result unavailable" if any(value is None for value in known) else f"about {_signed_usd(sum(Decimal(value) for value in known))}")
     if failed:
         parts.append(f"{failed} check{'' if failed == 1 else 's'} failed")
-    return ", ".join(parts) + "."
+    lines = [", ".join(parts) + "."]
+    # The newest trade the agent opened or closed itself, and why, in its own words.
+    main = next((row for row in reversed(decisions) if row["outcome"] in MAIN_MOVE_WORDS), None)
+    if main is not None:
+        move = MAIN_MOVE_WORDS[main["outcome"]].format(side=main["side"] if main["side"] in ("long", "short") else "trade")
+        reason = " ".join(str(main["reason"] or "").split())
+        if len(reason) > SUMMARY_WHY_CHARS:
+            reason = reason[: SUMMARY_WHY_CHARS - 1].rstrip() + "\u2026"
+        lines.append(f"Main move: it {move}." + (f" Why: {reason}" if reason else ""))
+    if base_url:
+        lines.append(f"Every decision and its reason: {base_url.rstrip('/')}/#overview")
+    return "\n".join(lines)
 
 
 def _retry_after_s(response: httpx.Response) -> int:

@@ -1,0 +1,482 @@
+{
+ "choppy/reversal/default/bars": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 0,
+   "stop": 0,
+   "take_profit": 0
+  },
+  "digest": "100b61769759ee770b23db3f8ea52c09fa1fe9c147bb44266732fea08ffad1f1",
+  "net_pct": 0.0,
+  "trades": 0
+ },
+ "choppy/reversal/default/minutes+book": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 0,
+   "stop": 0,
+   "take_profit": 0
+  },
+  "digest": "100b61769759ee770b23db3f8ea52c09fa1fe9c147bb44266732fea08ffad1f1",
+  "net_pct": 0.0,
+  "trades": 0
+ },
+ "choppy/reversal/wide_hourly/bars": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 0,
+   "stop": 0,
+   "take_profit": 0
+  },
+  "digest": "f76541af55fdcef7188cda11b847914adfb4958ed23beb3454267649a42e9a5f",
+  "net_pct": 0.0,
+  "trades": 0
+ },
+ "choppy/reversal/wide_hourly/minutes+book": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 0,
+   "stop": 0,
+   "take_profit": 0
+  },
+  "digest": "f76541af55fdcef7188cda11b847914adfb4958ed23beb3454267649a42e9a5f",
+  "net_pct": 0.0,
+  "trades": 0
+ },
+ "choppy/steady/default/bars": {
+  "blocked": {},
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 1,
+   "stop": 0,
+   "take_profit": 5
+  },
+  "digest": "34b090f56885b50ed8701130bc6c8e72c8f20f115946c854d62be062ad2b201a",
+  "net_pct": 10.0,
+  "trades": 7
+ },
+ "choppy/steady/default/minutes+book": {
+  "blocked": {},
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 1,
+   "stop": 0,
+   "take_profit": 5
+  },
+  "digest": "7ff025bcccd4640d4e99c058413e898bab4645650672cef43c4b7f0bc6e8ef51",
+  "net_pct": 10.3,
+  "trades": 7
+ },
+ "choppy/steady/wide_hourly/bars": {
+  "blocked": {},
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 1,
+   "stop": 0,
+   "take_profit": 5
+  },
+  "digest": "66c82ccace879c5ae516b49c4f4bc4eaf879577d4b46dfec7b16b1209f272e34",
+  "net_pct": 9.49,
+  "trades": 7
+ },
+ "choppy/steady/wide_hourly/minutes+book": {
+  "blocked": {},
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 1,
+   "stop": 0,
+   "take_profit": 5
+  },
+  "digest": "0cd28691a992849bae4c8ad813d93bdb3be002e8f612e0d699f9c71da9b62295",
+  "net_pct": 9.79,
+  "trades": 7
+ },
+ "choppy/trend/default/bars": {
+  "blocked": {
+   "COOLDOWN": 12
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 1,
+   "stop": 5,
+   "take_profit": 7
+  },
+  "digest": "68ba0daf661b33761639196519d49bfab5e491e104a87bbfd02d2aadf857a8e6",
+  "net_pct": 8.05,
+  "trades": 14
+ },
+ "choppy/trend/default/minutes+book": {
+  "blocked": {
+   "COOLDOWN": 8
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 1,
+   "stop": 5,
+   "take_profit": 7
+  },
+  "digest": "2b33adfc1b58a4a49c9da9a7233357d0f305cac96c779270c26f9ced5929ac0c",
+  "net_pct": 8.73,
+  "trades": 14
+ },
+ "choppy/trend/wide_hourly/bars": {
+  "blocked": {
+   "COOLDOWN": 1
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 2,
+   "stop": 1,
+   "take_profit": 5
+  },
+  "digest": "660b7fc936cdd5d602d1c82e284d9a35de4a31385727d020b4c1cc523c45f6ce",
+  "net_pct": 5.34,
+  "trades": 9
+ },
+ "choppy/trend/wide_hourly/minutes+book": {
+  "blocked": {},
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 2,
+   "stop": 1,
+   "take_profit": 5
+  },
+  "digest": "b3b13ef9e9461b2bec57b70d9d07c638bf70026ae50e71b2299b458d630f671f",
+  "net_pct": 6.86,
+  "trades": 9
+ },
+ "trending/reversal/default/bars": {
+  "blocked": {
+   "COOLDOWN": 20
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 13,
+   "stop": 0,
+   "take_profit": 1
+  },
+  "digest": "26444c4f77925431ed85f4e5ca0e453b905b128403e29906e2691b9bb7f08235",
+  "net_pct": -1.98,
+  "trades": 14
+ },
+ "trending/reversal/default/minutes+book": {
+  "blocked": {
+   "COOLDOWN": 20
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 13,
+   "stop": 0,
+   "take_profit": 1
+  },
+  "digest": "752d9c1529cd6994c8a504f16372b916515e5bf27ee6f9a91bcc66f7fccc4bfd",
+  "net_pct": -1.13,
+  "trades": 14
+ },
+ "trending/reversal/wide_hourly/bars": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 8,
+   "stop": 0,
+   "take_profit": 0
+  },
+  "digest": "643eeefd07fb07b04f29f4c7ef4810f2dd13bb93dfd9b7c095a5cccdf7f0f541",
+  "net_pct": -1.74,
+  "trades": 8
+ },
+ "trending/reversal/wide_hourly/minutes+book": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 8,
+   "stop": 0,
+   "take_profit": 0
+  },
+  "digest": "dc6f8d2a52b55e907beb78c55c6a1f4dc5f0e0ac8bbfdfce78aaa2d516f026bf",
+  "net_pct": -1.34,
+  "trades": 8
+ },
+ "trending/steady/default/bars": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 0,
+   "stop": 5,
+   "take_profit": 8
+  },
+  "digest": "d662d6485d9c2f8c5e3be34aeec5092370cbb2152b174c6c36ed81e8456a6f03",
+  "net_pct": 5.68,
+  "trades": 13
+ },
+ "trending/steady/default/minutes+book": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 0,
+   "stop": 5,
+   "take_profit": 8
+  },
+  "digest": "5f8932b61b75807c73b6f492da4f018e3e08e538e19964743b01b291ef958537",
+  "net_pct": 6.42,
+  "trades": 13
+ },
+ "trending/steady/wide_hourly/bars": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 0,
+   "stop": 5,
+   "take_profit": 8
+  },
+  "digest": "4f8ba3b8599cfc1a3de05810d3742d758b0219c0a2768cc16f816412eb363ae5",
+  "net_pct": 5.41,
+  "trades": 13
+ },
+ "trending/steady/wide_hourly/minutes+book": {
+  "blocked": {},
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 0,
+   "stop": 5,
+   "take_profit": 8
+  },
+  "digest": "9789ac9d1c907ef83a3b7d36cda13276b6dccb36c9f76dc691fef363aa241919",
+  "net_pct": 6.33,
+  "trades": 13
+ },
+ "trending/trend/default/bars": {
+  "blocked": {
+   "COOLDOWN": 45
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 2,
+   "stop": 16,
+   "take_profit": 11
+  },
+  "digest": "366e3bb1b2fd6ec2be19655bdbd0081a117c3a5a132cbe9255bd6f611775c3d2",
+  "net_pct": -1.71,
+  "trades": 29
+ },
+ "trending/trend/default/minutes+book": {
+  "blocked": {
+   "COOLDOWN": 31
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 2,
+   "stop": 16,
+   "take_profit": 11
+  },
+  "digest": "d21a878b07a44b01d94faebaf728c7b7dcabfef492a9036782bff1ebf2640594",
+  "net_pct": -0.88,
+  "trades": 29
+ },
+ "trending/trend/wide_hourly/bars": {
+  "blocked": {
+   "COOLDOWN": 7
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 3,
+   "stop": 8,
+   "take_profit": 9
+  },
+  "digest": "30a463076b6a8b6cec9483e1e102af7d90c0e992fd5bd39af7b4997f6658bf90",
+  "net_pct": -0.31,
+  "trades": 20
+ },
+ "trending/trend/wide_hourly/minutes+book": {
+  "blocked": {
+   "COOLDOWN": 4
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 2,
+   "stop": 10,
+   "take_profit": 9
+  },
+  "digest": "3173f6d12395e7deeef9cff69d8e8b4bd71018aaa4799699171b65b471b5615b",
+  "net_pct": -0.74,
+  "trades": 21
+ },
+ "whipsaw/reversal/default/bars": {
+  "blocked": {
+   "COOLDOWN": 19,
+   "SIZE_TOO_SMALL": 101
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 11,
+   "stop": 1,
+   "take_profit": 2
+  },
+  "digest": "f0c68901d844c67e3ff66444fe8d9294d2e4e433d37c57eb13480f1481768f1e",
+  "net_pct": -1.05,
+  "trades": 14
+ },
+ "whipsaw/reversal/default/minutes+book": {
+  "blocked": {
+   "COOLDOWN": 19,
+   "SIZE_TOO_SMALL": 101
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 11,
+   "stop": 1,
+   "take_profit": 2
+  },
+  "digest": "44e555e39d664bbce184ec592f026fce39c5270cd709b7b9a09abf99d0abe1ac",
+  "net_pct": -0.72,
+  "trades": 14
+ },
+ "whipsaw/reversal/wide_hourly/bars": {
+  "blocked": {
+   "SIZE_TOO_SMALL": 32
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 4,
+   "stop": 0,
+   "take_profit": 1
+  },
+  "digest": "e7702441e6779c7da018f3da70d61fb3865d15bfa37c21ea12e43cc8a4fcf828",
+  "net_pct": 2.98,
+  "trades": 5
+ },
+ "whipsaw/reversal/wide_hourly/minutes+book": {
+  "blocked": {
+   "SIZE_TOO_SMALL": 32
+  },
+  "by_reason": {
+   "end": 0,
+   "exit_rule": 4,
+   "stop": 0,
+   "take_profit": 1
+  },
+  "digest": "90193b0d2a06f3cf40c114f978490454eed8f81dfd0fe715cff39ba6cc4af103",
+  "net_pct": 3.1,
+  "trades": 5
+ },
+ "whipsaw/steady/default/bars": {
+  "blocked": {
+   "SIZE_TOO_SMALL": 228
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 0,
+   "stop": 2,
+   "take_profit": 7
+  },
+  "digest": "bcb24f333cfa62495538f0332d5dcbaf924952be1f0a5cefb2e217fcb1eb1b79",
+  "net_pct": 14.15,
+  "trades": 10
+ },
+ "whipsaw/steady/default/minutes+book": {
+  "blocked": {
+   "SIZE_TOO_SMALL": 228
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 0,
+   "stop": 2,
+   "take_profit": 7
+  },
+  "digest": "ceecc1c5f75230c4eb3d8efa22c53d0215b15febb431bf2b009840c17e139e84",
+  "net_pct": 14.37,
+  "trades": 10
+ },
+ "whipsaw/steady/wide_hourly/bars": {
+  "blocked": {
+   "SIZE_TOO_SMALL": 57
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 0,
+   "stop": 2,
+   "take_profit": 6
+  },
+  "digest": "0dda8e44dc201579fa8721e2ba7862b4708cb8f445402ea9fd6cbf0bf7c15d72",
+  "net_pct": 13.61,
+  "trades": 9
+ },
+ "whipsaw/steady/wide_hourly/minutes+book": {
+  "blocked": {
+   "SIZE_TOO_SMALL": 57
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 0,
+   "stop": 2,
+   "take_profit": 6
+  },
+  "digest": "0d2554323b2b457bd2a8e83cfb8842294b529c4e10a22da0c41f845b0eeb2935",
+  "net_pct": 13.8,
+  "trades": 9
+ },
+ "whipsaw/trend/default/bars": {
+  "blocked": {
+   "COOLDOWN": 33,
+   "SIZE_TOO_SMALL": 15
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 0,
+   "stop": 11,
+   "take_profit": 15
+  },
+  "digest": "b6bdc061d8bdad075f02e599157ebd218ecea8f32b180944b0442c38f675d411",
+  "net_pct": 28.45,
+  "trades": 27
+ },
+ "whipsaw/trend/default/minutes+book": {
+  "blocked": {
+   "COOLDOWN": 25,
+   "SIZE_TOO_SMALL": 12
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 0,
+   "stop": 12,
+   "take_profit": 15
+  },
+  "digest": "82f5ad6e7c25f8e183ce2aecc38943256d6a1935e564105544527e80edd902e9",
+  "net_pct": 28.25,
+  "trades": 28
+ },
+ "whipsaw/trend/wide_hourly/bars": {
+  "blocked": {
+   "COOLDOWN": 3,
+   "SIZE_TOO_SMALL": 106
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 0,
+   "stop": 4,
+   "take_profit": 6
+  },
+  "digest": "db1087e46e3c6ed695bdb31324f233d27e72317aaf44014599b88a59d4a7d5b9",
+  "net_pct": 10.57,
+  "trades": 11
+ },
+ "whipsaw/trend/wide_hourly/minutes+book": {
+  "blocked": {
+   "COOLDOWN": 2,
+   "SIZE_TOO_SMALL": 106
+  },
+  "by_reason": {
+   "end": 1,
+   "exit_rule": 0,
+   "stop": 4,
+   "take_profit": 6
+  },
+  "digest": "ab64447c70972bde5a9a0ce70c7449755351fab682a13be029d4cb625a9dba3d",
+  "net_pct": 10.82,
+  "trades": 11
+ }
+}

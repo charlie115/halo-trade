@@ -1,0 +1,182 @@
+/* Strategies (/strategies, /strategies/<id>), on app.css's tokens. A strategy reads like a recipe
+   card: where it came from, its name, whose it is, then its rules as plain rows. The one loud thing
+   is the name; results stay quiet, signed and in their colour, and always say they are a replay.
+   No inline styles: the replayed line is drawn through SVG attributes and classes. */
+
+.strategy-page { max-width: 64rem; gap: 2rem; }
+.strategy-page .gain { color: var(--gain); }
+.strategy-page .loss { color: var(--loss); }
+.strategy-page h2 { font-size: var(--fs-title); font-weight: 600; letter-spacing: var(--track-snug); }
+.strategy-page a.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2.75rem;
+  padding: 0 1.25rem;
+  border: 1px solid var(--ink);
+  border-radius: var(--r-sm);
+  background: var(--ink);
+  color: var(--page);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.strategy-page a.button:hover { border-color: var(--ink-up); background: var(--ink-up); }
+.strategy-page a.button[aria-disabled="true"] { border-color: var(--line); background: var(--inset); color: var(--ink-3); pointer-events: none; }
+
+/* The list */
+.strategy-intro h1 { font-size: var(--fs-hero); }
+.strategy-list { display: grid; gap: 1.5rem; }
+.strategy-list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.strategy-cards { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.strategy-cards:empty { display: none; }
+.strategy-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.375rem 1.5rem; padding: 1rem 0; border-bottom: 1px solid var(--line); }
+.strategy-card-name { font-size: var(--fs-title); font-weight: 600; letter-spacing: var(--track-snug); text-decoration: none; overflow-wrap: anywhere; }
+.strategy-card-name:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+.strategy-card-meta { grid-column: 1; color: var(--ink-3); font-size: var(--fs-meta); }
+.strategy-card-text { grid-column: 1; max-width: 40rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.strategy-card-use { grid-column: 2; grid-row: 1 / span 3; align-self: center; display: grid; gap: 0.25rem; justify-items: end; color: var(--ink-2); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.strategy-card-use b { color: var(--ink); font-size: var(--fs-title); font-weight: 500; }
+.strategy-tag { display: inline-block; margin-left: 0.5rem; padding: 0 0.375rem; border: 1px solid var(--line-strong); border-radius: var(--r-sm); color: var(--ink-3); font-size: var(--fs-micro); font-weight: 500; vertical-align: 0.25em; }
+.strategy-empty { display: grid; gap: 0.75rem; max-width: 40rem; }
+
+/* One strategy */
+.strategy-one { display: grid; gap: 2.5rem; }
+.strategy-head { display: grid; gap: 0.75rem; padding-top: 1rem; }
+.strategy-from { color: var(--ink-3); font-size: var(--fs-meta); }
+.strategy-from a { color: var(--ink-2); }
+.strategy-head h1 { font-size: var(--fs-hero); font-weight: 600; line-height: var(--lh-tight); letter-spacing: var(--track-display); overflow-wrap: anywhere; text-wrap: balance; }
+.strategy-by { color: var(--ink-2); font-size: var(--fs-body); }
+.strategy-by code { font-family: var(--mono); font-size: 0.9em; }
+.strategy-by a { color: inherit; }
+.strategy-description { max-width: 40rem; overflow-wrap: anywhere; }
+.strategy-actions { margin-top: 0.5rem; }
+.strategy-section { display: grid; gap: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.strategy-rules { max-width: 44rem; }
+.strategy-section .plan-backtest { padding-top: 0; border-top: 0; } /* the section has the rule */
+.strategy-back { justify-self: start; }
+.strategy-rules { grid-template-columns: minmax(0, 18rem) minmax(0, 1fr); }
+.strategy-changes { display: grid; gap: 0.5rem; max-width: 44rem; }
+.strategy-changes h3, .strategy-sub { color: var(--ink-2); font-size: var(--fs-meta); font-weight: 500; }
+.strategy-changes ul { display: grid; gap: 0.25rem; padding-left: 1.25rem; list-style: disc; }
+.strategy-changes s { color: var(--ink-3); }
+.strategy-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.since-line { width: 100%; height: 7.5rem; overflow: visible; }
+.since-base { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.since-path { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.since-line.is-gain .since-path { stroke: var(--gain); }
+.since-line.is-loss .since-path { stroke: var(--loss); }
+.strategy-none { max-width: 40rem; }
+.strategy-testnet { max-width: 44rem; }
+
+@media (max-width: 40rem) {
+  .strategy-card { grid-template-columns: minmax(0, 1fr); }
+  .strategy-card-use { grid-column: 1; grid-row: auto; justify-content: start; justify-items: start; grid-auto-flow: column; gap: 1rem; }
+  .strategy-rules { grid-template-columns: minmax(0, 1fr); }
+  .strategy-rules dd { margin-bottom: 0.5rem; }
+  .strategy-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Making one's own from a strategy: the settings editor's rows, then what changed, a replay, publish. */
+.strategy-fork { gap: 1.25rem; }
+.fork-body { display: grid; gap: 1.25rem; max-width: 44rem; }
+.fork-fields { padding-top: 0; }
+.fork-backtest { padding-top: 1rem; }
+
+/* Against the one it came from: two columns of the same figures, same prices. */
+.strategy-against { display: grid; gap: 0.75rem; max-width: 44rem; padding-top: 0.5rem; }
+.strategy-against h3 { font-size: var(--fs-body); font-weight: 600; }
+.strategy-from-parent { display: grid; gap: 0.25rem; padding-left: 1.25rem; color: var(--ink-2); list-style: disc; }
+.strategy-from-parent:empty { display: none; }
+.against-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.against-table th, .against-table td { padding: 0.5rem 0.75rem 0.5rem 0; border-bottom: 1px solid var(--line); text-align: left; }
+.against-table thead th { color: var(--ink-3); font-size: var(--fs-meta); font-weight: 500; }
+.against-table tbody th { color: var(--ink-2); font-weight: 400; }
+.against-table td { font-size: var(--fs-title); font-weight: 500; }
+
+/* The family tree: each preset a root, each strategy under the one it was made from. The branch line
+   is a hairline; what changed on the way sits above the name, quiet. */
+.strategy-tree-view { display: grid; gap: 1.5rem; }
+.strategy-tree { display: grid; gap: 2rem; }
+.tree-root { display: grid; gap: 0.75rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.tree-root h2 { font-size: var(--fs-title); }
+.tree-root-note { color: var(--ink-3); font-size: var(--fs-meta); font-weight: 400; }
+.tree-branch { display: grid; gap: 0.75rem; margin: 0; padding: 0 0 0 clamp(0.75rem, 2vw, 1.5rem); list-style: none; border-left: 1px solid var(--line-strong); }
+.tree-node { display: grid; gap: 0.75rem; min-width: 0; }
+.tree-card { display: grid; gap: 0.25rem; padding: 0.5rem 0.75rem; border-radius: var(--r-md); }
+.tree-node.is-target > .tree-card { background: var(--tint-1); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.tree-name-line { overflow-wrap: anywhere; }
+.tree-name { font-size: var(--fs-body); font-weight: 600; }
+.tree-meta { color: var(--ink-3); font-size: var(--fs-meta); }
+.tree-result { color: var(--ink-2); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+.tree-result span { font-weight: 600; }
+
+/* One screen (12-02): where it came from, its name, what it changed as chips, one result card, three
+   buttons. Everything else is folded. The result card is the page's one loud thing. */
+.strategy-one { gap: 1.5rem; }
+.strategy-crumbs { color: var(--ink-3); font-size: var(--fs-meta); }
+.strategy-crumbs a { color: var(--ink-2); }
+.strategy-author { color: inherit; font-family: var(--mono); font-size: 0.9em; }
+.strategy-description { max-width: 40rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.chip-more { color: var(--ink-3); } /* .chips and .chip are app.css's, shared with the apply card */
+.strategy-head .chips { margin-top: 0.25rem; }
+
+.result-card { display: grid; gap: 1rem; max-width: 56rem; padding: clamp(1rem, 2vw, 1.5rem); border-radius: var(--r-lg); background: var(--paper); box-shadow: var(--ring-card); }
+.result-say { font-size: var(--fs-title); font-weight: 600; letter-spacing: var(--track-snug); text-wrap: balance; }
+.result-say:empty, .result-when:empty { display: none; }
+.result-vs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.result-vs:empty { display: none; }
+.result-row { display: grid; gap: 0.25rem; min-width: 0; }
+.result-row dt { display: flex; align-items: center; gap: 0.5rem; min-width: 0; color: var(--ink-3); font-size: var(--fs-meta); }
+.result-row dt a { overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.result-row dd { font-size: var(--fs-value); font-weight: 500; line-height: var(--lh-tight); font-variant-numeric: tabular-nums; }
+.result-key { flex: none; width: 0.875rem; height: 0.1875rem; border-radius: 2px; }
+.is-this .result-key { background: var(--ink); }
+.is-base .result-key { background: none; border-top: 2px dashed var(--ink-3); }
+.is-hold .result-key { background: var(--ema-slow); }
+.result-lines { width: 100%; height: 8.5rem; overflow: visible; }
+.result-lines polyline { fill: none; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.line-this { stroke: var(--ink); stroke-width: 2; }
+.line-base { stroke: var(--ink-3); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.line-hold { stroke: var(--ema-slow); stroke-width: 1.5; }
+.result-when { color: var(--ink-3); font-size: var(--fs-meta); }
+.strategy-actions { margin-top: 0; }
+.strategy-folds { display: grid; gap: 0.75rem; max-width: 56rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+.strategy-fold > :not(summary) { max-width: 44rem; }
+.strategy-fold .plan-backtest { max-width: none; padding-top: 0; border-top: 0; }
+.strategy-fork { display: grid; gap: 1rem; max-width: 44rem; padding: clamp(1rem, 2vw, 1.5rem); border-radius: var(--r-lg); box-shadow: var(--ring-card); }
+.strategy-fork h2 { font-size: var(--fs-title); }
+.fork-more > summary { color: var(--ink-2); font-size: var(--fs-meta); font-weight: 500; cursor: pointer; }
+.fork-result { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.fork-result b { color: var(--ink); font-weight: 600; }
+.fork-result:empty { display: none; }
+
+/* The tree and the list: a name with its result, its changes as chips. */
+.tree-name-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+.tree-result { font-size: var(--fs-meta); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tree-changes { margin-top: 0.25rem; }
+.strategy-card .chips { grid-column: 1; }
+
+@media (max-width: 40rem) {
+  .result-vs { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
+  .result-row { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+  .result-row dd { font-size: var(--fs-title); }
+}
+
+/* Talking to it (studio): the conversation, a few things to say, and the box. The AI's lines sit on
+   the left in ink, the person's on the right, quieter; a notice is the gold of something to do. */
+.studio { display: grid; gap: 0.75rem; }
+.studio-log { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.studio-log:empty { display: none; }
+.studio-line { max-width: 34rem; padding: 0.5rem 0.75rem; border-radius: var(--r-md); line-height: var(--lh-body); overflow-wrap: anywhere; }
+.studio-line.is-assistant { justify-self: start; background: var(--inset); color: var(--ink); }
+.studio-line.is-user { justify-self: end; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink-2); }
+.studio-line.is-notice { justify-self: start; color: var(--note-ink); font-size: var(--fs-meta); }
+.studio-ideas { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.studio-idea { background: none; cursor: pointer; }
+.studio-idea:hover { background: var(--tint-1); }
+.studio-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; }
+.fork-presets { justify-self: start; }
+.fork-presets[hidden] { display: none; }
+#make .fork-body { max-width: none; }

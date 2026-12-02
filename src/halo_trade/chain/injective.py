@@ -6,14 +6,16 @@ What this module deliberately does not take from the SDK's broadcaster:
   and before anyone knows the tx will land. We read the sequence from the chain for each tx.
 - `AsyncClient.timeout_height` is refreshed by a background task every 20 s, so it can already
   be in the past when a tx is signed. We read the height for each tx and cancel that task.
-- `GasHeuristicsGasLimitEstimator` allows 105k for a derivative market order. The chain's fixed
-  gas for it is 190k (keeper/fixed_gas.go). Our limits below come from the chain's numbers.
+- `GasHeuristicsGasLimitEstimator` allows 105k for a derivative market order. The testnet node
+  meters 450k to 500k for one order on the BTC/USDC market, so our limits below come from what
+  the node simulated, not from the SDK or from the chain's table of fixed gas.
 - On a sequence mismatch nothing here re-signs or re-sends. `broadcast` reports nothing about
   CheckTx because a re-broadcast of an already included tx also fails CheckTx with a mismatch;
   only `lookup` decides, by hash and timeout_height.
 
-Prices, quantities, margins and deposits on the v2 API are human values times 1e18 (measured on
-testnet 2026-11-09, chain v1.20.4-bl.2).
+Prices, quantities and margins on the v2 API are human values times 1e18. A subaccount deposit is
+the token's smallest unit times 1e18, see `deposit_from_chain` (measured on testnet 2026-11-09
+and 2026-11-10, chain v1.20.4-bl.2).
 """
 from __future__ import annotations
 
@@ -51,7 +53,9 @@ from .base import (
     Candle,
     ChainThrottled,
     ChainUnavailable,
+    ChartCandle,
     GrantStatus,
+    fill_quiet_bars,
     MarketInfo,
     MarketSnapshot,
     OrderKind,
@@ -84,13 +88,26 @@ CODE_TX_IN_MEMPOOL_CACHE = 19
 # so it needs this many extra blocks of "not found". About 2 s at 0.6 s blocks.
 EXPIRY_MARGIN_BLOCKS = 3
 
-# Limits with headroom over the chain's fixed gas (market 190k, limit 210k, cancel 80k). Unused
-# gas is not refunded, but at 1.6e8 inj per gas a 2-order tx costs about 0.0001 INJ.
+# Gas limits. What the testnet node simulated on 2026-11-10 for BTC/USDC PERP, whose quote is an
+# erc20 token (`fixed_gas_enabled` is true there, and the node still meters this much):
+#   one market order signed by the wallet itself      534,527
+#   one limit order signed by the wallet itself       544,427
+#   one market order inside MsgExec                   552,587
+#   one limit order inside MsgExec                    561,011
+#   a limit entry and its stop inside one MsgExec   1,054,260 at most
+# So an order costs 450k to 500k and the rest of a transaction under 110k. Two real deposits used
+# up to 6% more than their simulation. The first limits here (250k and 270k for an order) were
+# under all of this: every order would have run out of gas. A close and a cancel cannot be
+# simulated without a position or a resting order, so they get the same budget as an order until
+# a real run measures them. Unused gas is not refunded, but at 1.6e8 inj per gas a 2-order tx
+# costs under 0.0003 INJ. The receipt memo (receipts.py, 72 characters) adds about 740 gas at the
+# chain's 10 gas a byte of transaction, well inside these margins.
+MAX_MEMO_CHARS = 256  # the chain's limit on a tx memo
 GAS_ANTE = 150_000
-GAS_MSG_EXEC = 30_000
-GAS_MARKET_ORDER = 250_000
-GAS_LIMIT_ORDER = 270_000
-GAS_CANCEL_ORDER = 110_000
+GAS_MSG_EXEC = 50_000
+GAS_MARKET_ORDER = 650_000
+GAS_LIMIT_ORDER = 650_000
+GAS_CANCEL_ORDER = 650_000
 
 # CONDITIONAL | TYPE_MARKET and no direction bit. For conditional orders the direction bits mean
 # trigger higher/lower than mark, not buy/sell, so a TAKE_SELL needs HIGHER. With neither bit set
@@ -99,9 +116,13 @@ CANCEL_CONDITIONAL_MARKET_MASK = int(order_pb2.OrderMask.CONDITIONAL) + int(orde
 
 MAX_CID_LENGTH = 36
 ORDERBOOK_LEVELS = 200
+BOOK_TOP_LEVELS = 10  # levels per side the market archive keeps
+BOOK_DEPTH_BPS = (10, 50, 100)  # depth the archive sums within these distances of the mark
 MARKET_CACHE_S = 60
 ONE_HOUR_MS = 3_600_000
 FIFTEEN_MIN_MS = 900_000
+# The candle lengths the page's chart can ask for, as the chart API names them.
+CHART_RESOLUTIONS = {60_000: "1", 300_000: "5", FIFTEEN_MIN_MS: "15", ONE_HOUR_MS: "60", 14_400_000: "240", 86_400_000: "D"}
 MIN_CALL_S = 0.05  # a call that waited for its slot still gets this long
 
 CHART_BASE_URLS = {
@@ -186,6 +207,16 @@ def from_chain(value: Any) -> Decimal:
     return Decimal(str(value)) / E18 if value not in (None, "") else Decimal(0)
 
 
+def deposit_from_chain(value: Any, decimals: int) -> Decimal:
+    """A subaccount deposit to whole tokens.
+
+    Prices, quantities and margins arrive as the human value times 1e18. A deposit arrives as the
+    token's smallest unit times 1e18 (18 USDC is 18_000_000 times 1e18), so it also loses the
+    token's decimals.
+    """
+    return from_chain(value) / Decimal(10) ** decimals
+
+
 def quantize(value: Decimal, tick: Decimal, rounding: str) -> Decimal:
     return (value / tick).to_integral_value(rounding=rounding) * tick
 
@@ -235,6 +266,20 @@ def predicted_funding_rate(market_info: dict, funding_info: dict) -> Decimal:
     return max(-cap, min(cap, rate))
 
 
+def _chart_volumes(data: dict) -> dict[int, Decimal]:
+    """Volume by bar open time from a chart API answer. Only drawn, so an odd value is left out."""
+    volumes: dict[int, Decimal] = {}
+    times = data.get("t") or []
+    for index, raw in enumerate((data.get("v") or [])[: len(times)]):
+        try:
+            volume = Decimal(str(raw))
+        except ArithmeticError:
+            continue
+        if volume.is_finite() and volume >= 0:
+            volumes[int(times[index]) * 1000] = volume
+    return volumes
+
+
 def depth_within_collar(levels: Sequence[dict], limit_price: Decimal, is_bid: bool) -> Decimal:
     total = Decimal(0)
     for level in levels:
@@ -267,8 +312,11 @@ def sign_transaction(
     gas_limit: int,
     fee_coin: Any,
     timeout_height: int,
+    memo: str = "",
 ) -> tuple[bytes, str]:
-    """One signature over one sign doc. Returns the raw tx and its hash."""
+    """One signature over one sign doc. Returns the raw tx and its hash. The memo is signed with it."""
+    if len(memo) > MAX_MEMO_CHARS:
+        raise ValueError("memo too long")
     public_key = private_key.to_public_key()
     transaction = (
         Transaction()
@@ -278,7 +326,7 @@ def sign_transaction(
         .with_chain_id(chain_id)
         .with_gas(gas_limit)
         .with_fee([fee_coin])
-        .with_memo("")
+        .with_memo(memo)
         .with_timeout_height(timeout_height)
     )
     signature = private_key.sign(transaction.get_sign_doc(public_key).SerializeToString())
@@ -313,6 +361,7 @@ class InjectiveChain:
         client: Optional[Any] = None,
         clock_ms: Optional[Callable[[], int]] = None,
         chart_base_url: Optional[str] = None,
+        native_chart_base_url: Optional[str] = None,
         rpc_timeout_s: float = 10.0,
         candle_network: Optional[str] = None,
         candle_client: Optional[Any] = None,
@@ -338,6 +387,7 @@ class InjectiveChain:
         if self._candle_network != self._network.env and (self._network.env, self._candle_network) != ("testnet", "mainnet"):
             raise ValueError("candles may come from another network only on testnet, and only from mainnet")
         self._chart_base_url = chart_base_url or CHART_BASE_URLS[self._candle_network]
+        self._native_chart_base_url = native_chart_base_url or CHART_BASE_URLS["mainnet"]
         self._candle_client = candle_client
         self._candle_market_id: Optional[str] = None
         self._reference_candles = reference_candles
@@ -481,6 +531,7 @@ class InjectiveChain:
                 min_notional=from_chain(market.get("minNotional")),
                 taker_fee=from_chain(market["takerFeeRate"]),
                 maker_fee=from_chain(market["makerFeeRate"]),
+                quote_decimals=self._quote_decimals,
                 initial_margin_ratio=from_chain(market["initialMarginRatio"]),
             )
             self._market_info_at_ms = self._clock_ms()
@@ -561,25 +612,45 @@ class InjectiveChain:
         """Hourly candles including the bar still open. Hours with no trades have no candle, the open one too."""
         return await self._closed_candles("60", ONE_HOUR_MS, limit, closed_only=False)
 
-    async def _closed_candles(self, resolution: str, period_ms: int, limit: int, *, closed_only: bool = True) -> list[Candle]:
+    async def live_candles(self, period_ms: int, limit: int) -> list[Candle]:
+        """Candles of one length for the page's chart: the open bar too, and volume where the source has it."""
+        resolution = CHART_RESOLUTIONS.get(period_ms)
+        if resolution is None:
+            raise ChainUnavailable("no such candle length")
+        return await self._closed_candles(resolution, period_ms, limit, closed_only=False, with_volume=True)
+
+    async def _closed_candles(
+        self, resolution: str, period_ms: int, limit: int, *, closed_only: bool = True, with_volume: bool = False
+    ) -> list[Candle]:
         now_ms = self._clock_ms()
         if self._reference_candles is not None:
             try:
-                candles = await self._reference_candles.read(period_ms, limit, closed_only=closed_only, now_ms=now_ms)
+                # The agent's reads ask exactly as they always have; only the chart asks for volume.
+                chart_only = {"with_volume": True} if with_volume else {}
+                candles = await self._reference_candles.read(period_ms, limit, closed_only=closed_only, now_ms=now_ms, **chart_only)
                 self.candle_source = "binance"
                 return candles
             except ChainUnavailable as exc:
                 logger.warning("reference candles failed, using the chart API: %s", exc)
         self.candle_source = "injective"
         info = await self.market()
+        market_id = await self._chart_market_id(info.market_id)
+        return await self._chart_history(
+            self._chart_base_url, market_id, resolution, period_ms, limit, now_ms, closed_only=closed_only, with_volume=with_volume
+        )
+
+    async def _chart_history(
+        self, base_url: str, market_id: str, resolution: str, period_ms: int, limit: int, now_ms: int, *, closed_only: bool, with_volume: bool
+    ) -> list[Candle]:
+        """One read of Injective's chart API: bars built from trades, oldest first."""
         to_s = now_ms // 1000
         params = {
-            "marketId": await self._chart_market_id(info.market_id),
+            "marketId": market_id,
             "resolution": resolution,
             "from": to_s - (limit + 2) * (period_ms // 1000),
             "to": to_s,
         }
-        url = f"{self._chart_base_url}/api/chart/v1/derivative/history"
+        url = f"{base_url}/api/chart/v1/derivative/history"
 
         async def fetch() -> Any:
             async with httpx.AsyncClient(timeout=self._rpc_timeout_s, follow_redirects=False) as http:
@@ -600,22 +671,106 @@ class InjectiveChain:
             for i in range(len(data.get("t") or []))
             if not closed_only or int(data["t"][i]) * 1000 + period_ms <= now_ms
         ]
+        if with_volume:
+            volumes = _chart_volumes(data)
+            candles = [
+                ChartCandle(candle.open_ms, candle.open, candle.high, candle.low, candle.close, volumes.get(candle.open_ms))
+                for candle in candles
+            ]
         candles.sort(key=lambda candle: candle.open_ms)
         return candles[-limit:]
+
+    @property
+    def uses_reference_candles(self) -> bool:
+        """Whether the chart's usual candles are read from the reference market (Binance) first. The
+        page's live stream (live.py) then streams that market too."""
+        return self._reference_candles is not None
+
+    @property
+    def native_candle_network(self) -> str:
+        """Where `native_candles` reads: mainnet always, the market's own on a mainnet server."""
+        return "mainnet"
+
+    async def native_candles(self, period_ms: int, limit: int) -> list[Candle]:
+        """Injective's own chart for this market, for the page only. A testnet server reads the same
+        ticker on mainnet, since the testnet market can go days without a trade. Read-only: nothing
+        here signs, and the agent never reads these."""
+        resolution = CHART_RESOLUTIONS.get(period_ms)
+        if resolution is None:
+            raise ChainUnavailable("no such candle length")
+        now_ms = self._clock_ms()
+        if self._network.env == "mainnet":
+            market_id = (await self.market()).market_id
+        else:
+            market_id = await self._mainnet_market_id()
+        rows = await self._chart_history(
+            self._native_chart_base_url, market_id, resolution, period_ms, limit, now_ms, closed_only=False, with_volume=True
+        )
+        return fill_quiet_bars(rows, period_ms, now_ms, limit)
 
     async def _chart_market_id(self, own_market_id: str) -> str:
         """The id the chart API knows the market by. Only differs when candles come from mainnet."""
         if self._candle_network == self._network.env:
             return own_market_id
+        return await self._mainnet_market_id()
+
+    def _mainnet_client(self) -> Any:
+        """Read-only: this client is never handed to anything that signs or broadcasts."""
+        if self._candle_client is None:
+            self._candle_client = AsyncClient(Network.mainnet())
+            self._candle_client._cancel_timeout_height_sync_task()
+        return self._candle_client
+
+    async def native_book(self) -> dict[str, Any]:
+        """One read-only look at this ticker's market on mainnet, for the market archive: the mark, the
+        best prices, the top levels, depth near the mark and the funding rate. A testnet server reads
+        mainnet's market (its own book is only what testers place); a mainnet server reads its own."""
+        if self._network.env == "mainnet":
+            client, market_id = self._ensure_client(), (await self.market()).market_id
+        else:
+            client, market_id = self._mainnet_client(), await self._mainnet_market_id()
+        response, book, block = await asyncio.gather(
+            self._rpc(client.fetch_chain_derivative_market(market_id=market_id)),
+            self._rpc(client.fetch_chain_derivative_orderbook(market_id=market_id, pagination=PaginationOption(limit=ORDERBOOK_LEVELS))),
+            self._rpc(client.fetch_latest_block()),
+        )
+        raw = response["market"]
+        header = block["block"]["header"]
+        mark = from_chain(raw["markPrice"])
+        bids = book.get("buysPriceLevel") or []
+        asks = book.get("sellsPriceLevel") or []
+        perpetual = raw.get("perpetualInfo") or {}
+        top = lambda levels, best: [  # noqa: E731
+            [str(from_chain(level["p"])), str(from_chain(level["q"]))]
+            for level in sorted(levels, key=lambda level: from_chain(level["p"]), reverse=best)[:BOOK_TOP_LEVELS]
+        ]
+        return {
+            "network": "mainnet",
+            "event_ms": int(datetime.fromisoformat(header["time"]).timestamp() * 1000),
+            "height": int(header["height"]),
+            "market_id": market_id,
+            "mark": str(mark),
+            "best_bid": str(max((from_chain(level["p"]) for level in bids), default=Decimal(0))),
+            "best_ask": str(min((from_chain(level["p"]) for level in asks), default=Decimal(0))),
+            "funding_rate": str(predicted_funding_rate(perpetual.get("marketInfo") or {}, perpetual.get("fundingInfo") or {})),
+            "depth_usd": {
+                f"{bps}bps": {
+                    "bid": str(depth_within_collar(bids, mark * (1 - Decimal(bps) / 10_000), is_bid=True)),
+                    "ask": str(depth_within_collar(asks, mark * (1 + Decimal(bps) / 10_000), is_bid=False)),
+                }
+                for bps in BOOK_DEPTH_BPS
+            },
+            "bids": top(bids, True),
+            "asks": top(asks, False),
+        }
+
+    async def _mainnet_market_id(self) -> str:
+        """This ticker's market id on mainnet, looked up once."""
         if self._candle_market_id is None:
-            if self._candle_client is None:
-                # Read-only: this client is never handed to anything that signs or broadcasts.
-                self._candle_client = AsyncClient(Network.mainnet())
-                self._candle_client._cancel_timeout_height_sync_task()
-            response = await self._rpc(self._candle_client.fetch_chain_derivative_markets(status="Active"))
+            response = await self._rpc(self._mainnet_client().fetch_chain_derivative_markets(status="Active"))
             matches = [entry["market"]["marketId"] for entry in response.get("markets", []) if entry["market"]["ticker"] == self._market_ticker]
             if not matches:
-                raise ChainUnavailable(f"market {self._market_ticker!r} not found on {self._candle_network}")
+                raise ChainUnavailable(f"market {self._market_ticker!r} not found on mainnet")
             self._candle_market_id = matches[0]
         return self._candle_market_id
 
@@ -644,7 +799,7 @@ class InjectiveChain:
         funding_info = (raw.get("perpetualInfo") or {}).get("fundingInfo") or {}
         position = self._parse_position(position_raw.get("state"), mark, funding_info)
         deposits = deposit.get("deposits") or {}
-        total = from_chain(deposits.get("totalBalance"))
+        total = deposit_from_chain(deposits.get("totalBalance"), self._quote_decimals)
 
         # Opening a position moves its margin out of the deposit, so an account value has to add
         # it back. Otherwise equity would fall by the margin the moment a position opens.
@@ -655,7 +810,7 @@ class InjectiveChain:
         return Account(
             subaccount_id=subaccount_id,
             equity=equity,
-            available=from_chain(deposits.get("availableBalance")),
+            available=deposit_from_chain(deposits.get("availableBalance"), self._quote_decimals),
             position=position,
             orders=tuple(self._parse_conditional(order, mark) for order in conditional.get("orders", []) if not order.get("isLimit")),
             height=height,
@@ -806,7 +961,7 @@ class InjectiveChain:
         if last is not None and sequence <= last.sequence and height <= last.timeout_height + EXPIRY_MARGIN_BLOCKS:
             raise InFlightTx(f"tx {last.tx_hash} is not final yet")
 
-    async def _sign_with_grantee(self, inner_messages: Sequence[Any]) -> SignedTx:
+    async def _sign_with_grantee(self, inner_messages: Sequence[Any], memo: str = "") -> SignedTx:
         """Wrap in one MsgExec and sign once, with a fresh sequence and timeout height."""
         gas_limit = gas_limit_for(inner_messages)
         exec_message = self._composer.msg_exec(grantee=self.grantee_address, msgs=list(inner_messages))
@@ -824,6 +979,7 @@ class InjectiveChain:
                 gas_limit=gas_limit,
                 fee_coin=await self._gas_fee(gas_limit),
                 timeout_height=timeout_height,
+                memo=memo,
             )
             signed = SignedTx(
                 tx_hash=tx_hash,
@@ -831,6 +987,7 @@ class InjectiveChain:
                 signer=self.grantee_address,
                 sequence=sequence,
                 timeout_height=timeout_height,
+                memo=memo,
             )
             self._last_signed = signed
             return signed
@@ -841,9 +998,10 @@ class InjectiveChain:
         subaccount_id: str,
         orders: Sequence[OrderRequest],
         cancels: Sequence[RestingOrder] = (),
+        memo: str = "",
     ) -> SignedTx:
         with urgent_requests():
-            return await self._build_and_sign(granter, subaccount_id, orders, cancels)
+            return await self._build_and_sign(granter, subaccount_id, orders, cancels, memo)
 
     async def _build_and_sign(
         self,
@@ -851,6 +1009,7 @@ class InjectiveChain:
         subaccount_id: str,
         orders: Sequence[OrderRequest],
         cancels: Sequence[RestingOrder],
+        memo: str = "",
     ) -> SignedTx:
         self._assert_signing_allowed()
         info = await self.market()
@@ -863,7 +1022,7 @@ class InjectiveChain:
             inner += [self._build_order_message(info, granter, subaccount_id, order) for order in orders]
         except ValueError as exc:
             raise OrderRefused(str(exc)) from exc
-        return await self._sign_with_grantee(inner)
+        return await self._sign_with_grantee(inner, memo)
 
     async def broadcast(self, tx: SignedTx) -> None:
         """Send the exact bytes in sync mode. A CheckTx rejection is logged, never acted on.

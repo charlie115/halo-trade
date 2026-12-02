@@ -127,6 +127,8 @@ def validate_settings(settings: Settings) -> None:
         raise ConfigError("HALO_DESK_ENABLED must be 0 or 1")
     if "*" in os.environ.get("FORWARDED_ALLOW_IPS", ""):
         raise ConfigError("FORWARDED_ALLOW_IPS=* would let any client forge its address; set HALO_TRUSTED_PROXY instead")
+    if settings.chat_acts and settings.network == "mainnet":
+        raise ConfigError("HALO_CHAT_ACTS is for the test network: on mainnet a chat message would trade real money unsigned")
     if settings.network == "mainnet":
         if settings.chain_backend != "injective":
             raise ConfigError("mainnet needs HALO_CHAIN_BACKEND=injective")
@@ -138,8 +140,13 @@ def validate_settings(settings: Settings) -> None:
             raise ConfigError("mainnet needs HALO_ALLOW_MAINNET")
     if settings.telegram_bot_token and len(settings.telegram_webhook_secret) < MIN_WEBHOOK_SECRET_CHARS:
         raise ConfigError(f"HALO_TELEGRAM_WEBHOOK_SECRET must be at least {MIN_WEBHOOK_SECRET_CHARS} characters when a bot token is set")
-    if not settings.alert_webhook:
-        logger.warning("HALO_ALERT_WEBHOOK is empty: alerts are stored but nobody is notified")
+    if settings.alert_telegram_chat:
+        if not re.fullmatch(r"-?[0-9]{1,20}", settings.alert_telegram_chat):
+            raise ConfigError("HALO_ALERT_TELEGRAM_CHAT must be a chat's number: send /chatid to the bot in that chat")
+        if not settings.telegram_bot_token:
+            raise ConfigError("HALO_ALERT_TELEGRAM_CHAT needs HALO_TELEGRAM_BOT_TOKEN: the alerts go through that bot")
+    if not settings.alert_webhook and not settings.alert_telegram_chat:
+        logger.warning("HALO_ALERT_WEBHOOK and HALO_ALERT_TELEGRAM_CHAT are empty: alerts are stored but nobody is notified")
     if not settings.llm_configured:
         logger.warning("HALO_LLM_API_KEY or HALO_LLM_MODEL is empty: the agent cannot be started")
     elif settings.desk_enabled and settings.analyst_daily_calls == 0:

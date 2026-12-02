@@ -25,3 +25,4 @@ class AppContext:
     db_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     llm: Any = None  # an `llm.LLMClient` or a test double; None means no LLM is configured
     feeds: Any = None  # a `desk.Fetcher` or a test double; None means the desk reads nothing
+    archive: Any = None  # a `recorder.Archive`; None means no market history is kept

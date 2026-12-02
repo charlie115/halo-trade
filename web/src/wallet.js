@@ -1,11 +1,19 @@
 // Everything that talks to window.ethereum.
 
 export class WalletError extends Error {
-  constructor(code, message) {
+  constructor(code, message, detail = null) {
     super(message || code);
     this.code = code;
+    // The wallet's own code and words, shown under "Details" so an unclear error can be traced.
+    this.detail = detail;
   }
 }
+
+// EIP-1193: 4001 the user said no; -32002 the wallet already has this site's request open and will
+// not open another (a reload does not clear it: the request waits inside MetaMask).
+const USER_REJECTED = 4001;
+const REQUEST_PENDING = -32002;
+const DETAIL_CHARS = 200;
 
 export function getProvider() {
   const provider = window.ethereum;
@@ -29,9 +37,17 @@ export async function connectWallet() {
   return accounts[0];
 }
 
-function toWalletError(error, rejectedCode) {
-  if (error && error.code === 4001) return new WalletError(rejectedCode);
-  return new WalletError("WALLET_ERROR", error && error.message ? error.message : undefined);
+export function providerDetail(error) {
+  if (!error) return null;
+  const code = typeof error.code === "number" || typeof error.code === "string" ? String(error.code).slice(0, 16) : "";
+  const text = typeof error.message === "string" ? error.message.replace(/\s+/g, " ").trim().slice(0, DETAIL_CHARS) : "";
+  return code || text ? { code, message: text } : null;
+}
+
+export function toWalletError(error, rejectedCode) {
+  if (error && error.code === USER_REJECTED) return new WalletError(rejectedCode);
+  if (error && error.code === REQUEST_PENDING) return new WalletError("REQUEST_PENDING", undefined, providerDetail(error));
+  return new WalletError("WALLET_ERROR", error && error.message ? error.message : undefined, providerDetail(error));
 }
 
 export async function ensureEvmChain(evmChainId) {

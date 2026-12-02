@@ -135,6 +135,7 @@ test("the longer target needs a step above the take-profit", () => {
   assert.equal(row.value, "off");
   assert.equal(row.fixed, true);
   assert.deepEqual(row.options.map((option) => option.value), ["off"]);
+  assert.equal(row.options[0].label, "Off: 4\u00d7 is already the furthest");
   assert.equal(pick("trend", top, ["extend_target", "on"]).extend_target, false);
 
   assert.equal(field("steady", fresh("steady"), "extend_target"), undefined);
@@ -152,18 +153,25 @@ test("the daily limit never sits below the risk of one trade", () => {
   assert.equal(pick("steady", raised, ["risk.daily_loss", "0.02"]).risk.daily_loss, "0.03");
 });
 
+test("a limit says what it is in USDC once the balance is known", () => {
+  const rows = Object.fromEntries(fieldsFor(SPECS.steady, fresh("steady"), { balance: 150 }).map((row) => [row.id, row]));
+  assert.deepEqual(rows["risk.per_trade"].options.map((option) => option.label), ["0.5% (≈ 0.75 USDC)", "1% (≈ 1.50 USDC)", "2% (≈ 3.00 USDC)", "3% (≈ 4.50 USDC)"]);
+  assert.equal(rows["risk.daily_loss"].options[3].label, "6% (≈ 9.00 USDC)");
+  assert.equal(rows["checks.higher_timeframe"].label, "Skip trades against the 4h trend");
+});
+
 test("labels say what each choice does", () => {
   const rows = Object.fromEntries(fieldsFor(SPECS.reversal, fresh("reversal")).map((row) => [row.id, row]));
   const labels = (name) => rows[name].options.map((option) => option.label);
   assert.deepEqual(labels("direction"), ["Long and short", "Long only", "Short only"]);
-  assert.deepEqual(labels("stop_atr"), ["1.5× hourly range", "2× hourly range", "3× hourly range"]);
-  assert.deepEqual(labels("checks.volatility"), ["1×", "1.2×", "1.5×"]);
+  assert.deepEqual(labels("stop_atr"), ["1.5× hourly move", "2× hourly move", "3× hourly move"]);
+  assert.deepEqual(labels("checks.volatility"), ["1× normal", "1.2× normal", "1.5× normal"]);
   assert.deepEqual(labels("checks.fomc"), ["Off", "Within 3 hours", "Within 6 hours", "Within 12 hours", "Within 24 hours"]);
-  assert.deepEqual(labels("checks.funding"), ["Off", "Past 2 bps", "Past 5 bps", "Past 10 bps"]);
+  assert.deepEqual(labels("checks.funding"), ["Off", "Above 0.02%", "Above 0.05%", "Above 0.1%"]);
   assert.deepEqual(labels("interval_s"), ["Every 15 minutes", "Every 30 minutes", "Every hour", "Every 4 hours"]);
   assert.deepEqual(labels("risk.per_trade"), ["0.5%", "1%", "2%", "3%"]);
   assert.deepEqual(labels("risk.daily_loss"), ["2%", "3%", "4%", "6%"]);
-  assert.deepEqual(labels("risk.leverage"), ["Up to 1×", "Up to 2×"]);
+  assert.deepEqual(labels("risk.leverage"), ["Up to 1× balance", "Up to 2× balance"]);
   assert.equal(everyLabel(45), "Every 45 seconds");
   assert.equal(everyLabel(60), "Every minute");
 });

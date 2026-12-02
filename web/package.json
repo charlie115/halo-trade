@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test test/eip712.test.mjs test/guard.test.mjs test/demo.test.mjs test/tune.test.mjs test/chat.test.mjs"
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/instrument-sans": "5.3.0",
@@ -15,7 +15,8 @@
     "@injectivelabs/networks": "1.20.66",
     "@injectivelabs/sdk-ts": "1.20.66",
     "@injectivelabs/ts-types": "1.20.66",
-    "@injectivelabs/utils": "1.20.66"
+    "@injectivelabs/utils": "1.20.66",
+    "lightweight-charts": "5.2.1"
   },
   "devDependencies": {
     "@metamask/eth-sig-util": "9.0.0",

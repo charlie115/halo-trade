@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HaloTrade strategies</title>
+<meta name="theme-color" content="#0c0c0b">
+<meta name="robots" content="noindex">
+<link rel="icon" href="{{FAVICON}}">
+<script src="{{THEME_JS}}"></script>
+<link rel="stylesheet" href="{{CSS}}">
+<link rel="stylesheet" href="{{STRATEGY_CSS}}">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>Halo<b>Trade</b></span></a>
+  <p class="net" id="network-note" hidden></p>
+  <nav><a class="nav-wide" href="/strategies">Strategies</a><a class="nav-wide" href="/stats">Stats</a><button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button></nav>
+</header>
+<main class="page strategy-page">
+  <p class="error" role="alert" id="strategy-error" hidden></p>
+
+  <!-- /strategies: every one up on this server, or one wallet's (?author=) -->
+  <section class="strategy-list" id="list-view" hidden aria-labelledby="list-title">
+    <div class="intro strategy-intro">
+      <h1 id="list-title">Strategies</h1>
+      <p class="lede" id="list-lede">Rules people made from the three presets and put up for anyone to apply. Each keeps the name of who made it and counts who uses it.</p>
+      <div class="actions"><button type="button" class="primary" id="list-make" aria-controls="make" aria-expanded="false">Make a strategy</button></div>
+    </div>
+    <section class="strategy-fork" id="make" hidden aria-labelledby="make-title">
+      <h2 id="make-title">Make a strategy</h2>
+      <p class="step-note">Say what you want and the AI sets it from the menus, or set them yourself. Signing in with a wallet is all it takes to publish.</p>
+      <p class="error" role="alert" id="make-error" hidden></p>
+      <div class="fork-body" id="make-body"></div>
+    </section>
+    <div class="strategy-list-head">
+      <div class="segmented" role="group" aria-label="Order">
+        <button type="button" data-sort="new" aria-pressed="true">Newest</button>
+        <button type="button" data-sort="used" aria-pressed="false">Most used</button>
+      </div>
+      <a class="pane-link" id="list-all" href="/strategies" hidden>All strategies</a>
+      <a class="pane-link" id="list-tree" href="/strategies/tree">Family tree</a>
+    </div>
+    <ol class="strategy-cards" id="list-cards"></ol>
+    <div class="strategy-empty" id="list-empty" hidden>
+      <p class="step-note">Nothing here yet. Make the first one with the button above.</p>
+      <p><a href="/">Open HaloTrade</a></p>
+    </div>
+  </section>
+
+  <!-- /strategies/<id>: on one screen, what it changed and whether that helped; the rest is folded. -->
+  <article class="strategy-one" id="one-view" hidden aria-labelledby="one-title">
+    <header class="strategy-head">
+      <p class="strategy-crumbs" id="one-crumbs"></p>
+      <h1 id="one-title"></h1>
+      <p class="strategy-by" id="one-by"></p>
+      <p class="strategy-description" id="one-description" hidden></p>
+      <ul class="chips" id="one-chips" aria-label="What it changed"></ul>
+      <p class="step-note caution" id="one-retired" hidden></p>
+    </header>
+
+    <section class="result-card" id="one-result" aria-labelledby="result-say">
+      <p class="result-say" id="result-say"></p>
+      <dl class="result-vs" id="result-vs"></dl>
+      <svg class="result-lines" id="result-lines" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="The three accounts' value over the same stretch" hidden><polyline class="line-hold" points=""/><polyline class="line-base" points=""/><polyline class="line-this" points=""/></svg>
+      <p class="result-when" id="result-when"></p>
+    </section>
+
+    <div class="actions strategy-actions">
+      <a class="button primary" id="one-apply" href="/">Apply to my agent</a>
+      <button type="button" id="one-fork" aria-controls="fork" aria-expanded="false">Make your version</button>
+      <button type="button" id="one-share">Share</button>
+      <button type="button" class="danger" id="one-retire" hidden>Take it down</button>
+    </div>
+    <p class="step-note small" id="one-share-note" role="status" hidden></p>
+
+    <section class="strategy-fork" id="fork" hidden aria-labelledby="fork-title">
+      <h2 id="fork-title">Make your version</h2>
+      <p class="error" role="alert" id="fork-error" hidden></p>
+      <div class="fork-body" id="fork-body"></div>
+    </section>
+
+    <div class="strategy-folds">
+      <details class="tech strategy-fold">
+        <summary>All rules</summary>
+        <dl class="facts strategy-rules" id="one-rules"></dl>
+        <p class="step-note small">Applying it keeps your own limits: max loss per trade, daily loss limit and leverage stay as you set them.</p>
+      </details>
+      <details class="tech strategy-fold" id="past-fold">
+        <summary>Older prices: 7, 30 or 90 days</summary>
+        <div class="plan-backtest" id="one-backtest"></div>
+      </details>
+      <details class="tech strategy-fold" id="family-fold" hidden>
+        <summary id="family-title">Where it came from</summary>
+        <ol class="strategy-cards" id="one-parent"></ol>
+        <p class="strategy-sub" id="one-children-title" hidden>Made from it</p>
+        <ol class="strategy-cards" id="one-children-list"></ol>
+        <p><a class="pane-link" id="one-tree-link" href="/strategies/tree">See it in the family tree</a></p>
+      </details>
+      <details class="tech strategy-fold">
+        <summary>How this is measured</summary>
+        <ul>
+          <li>Each line is a strategy&#39;s rules replayed on the same past prices, starting from 100 USDC with this site&#39;s default limits. No order was placed, and the AI&#39;s own judgement is not in it.</li>
+          <li>The stretch starts the first 15 minutes after it went up, so no one can pick a stretch that looks good. Until its first hour has closed, the last 30 days are shown instead.</li>
+          <li>Running now counts wallets that started its rules after it went up, with any limits: the same rules are the same strategy.</li>
+          <li>Prices are Binance BTC futures. The market the agents trade on this test site is a thin test one.</li>
+        </ul>
+      </details>
+    </div>
+  </article>
+
+  <!-- /strategies/tree: every strategy under the one it was made from, back to the presets -->
+  <section class="strategy-tree-view" id="tree-view" hidden aria-labelledby="tree-title">
+    <div class="intro strategy-intro">
+      <h1 id="tree-title">Family tree</h1>
+      <p class="lede">Every strategy hangs from the one it was made from, back to the three presets. Each says what it changed on the way.</p>
+    </div>
+    <p><a class="pane-link" href="/strategies">All strategies as a list</a></p>
+    <div class="strategy-tree" id="tree-roots"></div>
+    <p class="step-note small">A result is that strategy&#39;s rules replayed on prices from after it went up, with 100 USDC. Not trading.</p>
+  </section>
+
+  <section class="pane strategy-none" id="none-view" hidden>
+    <h3>No strategy here</h3>
+    <p class="step-note">The link may be mistyped, or the strategy was taken down.</p>
+    <p><a href="/strategies">See every strategy</a></p>
+  </section>
+
+  <p class="step-note caution strategy-testnet" id="strategy-testnet" hidden>Test network. Replays use real Binance prices, but the market the agents trade here is a thin test one.</p>
+
+  <div class="def" id="def-drop" popover><p class="def-term">Worst drop</p><p>The largest fall of the account&#39;s value from its highest point during the test, with an open trade valued at each bar&#39;s close.</p></div>
+</main>
+<footer class="foot">
+  <p>Not financial advice. A replay of past prices says nothing about future ones.</p>
+</footer>
+<script type="module" src="{{STRATEGY_JS}}"></script>
+</body>
+</html>

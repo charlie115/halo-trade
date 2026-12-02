@@ -26,6 +26,10 @@ def loops(state: Any, stop: Any) -> list[Coroutine[Any, Any, None]]:
     return []
 
 
+def judge(settings: Any) -> dict[str, Any]:
+    return {"mode": "stand-in"}
+
+
 def memory_view(ctx: Any, user_id: int, lessons: int) -> dict[str, Any]:
     return {"lessons": [], "playbook": []}
 

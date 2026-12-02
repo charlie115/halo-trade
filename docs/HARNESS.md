@@ -32,6 +32,7 @@ when there is none. Nothing else imports an engine module.
 | `memory_view`, `market_view` | `onboarding.py`: the memory and market panels of the dashboard |
 | `chat`, `chat_history` | `onboarding.py`: the chat panel |
 | `telegram_answer` | `telegram.py`: free text in a linked chat |
+| `judge` | `onboarding.py`: how the engine decides, for the manifest a run starts under (RUNBOOK 9i) |
 
 With no engine the service still starts. The page, onboarding, deposits, the grant, the order path,
 the limits and the watcher work as they do on the live site. `/onboard/config` reports
@@ -72,6 +73,7 @@ those list values, never the words.
 |---|---|---|
 | Prices, candles, funding, open interest, positioning | exchanges | numbers |
 | Headlines, central bank releases | strangers | closed-list values from the analyst, never text |
+| Breaking news (a wire of short market flashes) | strangers | nothing: it reaches the owner's page and the archive only, not even the analyst |
 | Chat with the owner | the owner | nothing |
 | Own lessons | a reflection call, from numbers and own reasons only | text, length-capped, links and addresses refused |
 | Tool results | our server | JSON |
@@ -184,12 +186,51 @@ spend a decision's budget. When a pool runs out the step is skipped and the cycl
 | reflect | 24 | 480 |
 | analyst | not per wallet | 96 |
 
+## The agent's voice
+
+The chat panel shows the agent as a character that speaks its replies, hears the owner and announces
+new decisions and breaking news. Spoken replies come from the same chat assistant and limits as
+`/onboard/chat` (`/onboard/voice/chat`); other lines are built on the server from templates and data.
+The example account plays a recorded tour from files under `/img/` and asks the server nothing.
+Asked for the news, the server reads the titles itself and no model sees the question. Nobody can
+send words straight to the voice, and none of it can trade or change anything. See RUNBOOK 9j.
+
 ## What the page shows
 
-Each decision opens to what the agent looked at, the market read at that moment, the trades it
+Words on the page are for someone new to futures and to AI agents: short plain sentences, and one
+name for each thing everywhere. Use **trading account** (not subaccount), **trading access** and
+"Allow trading" / "Remove trading access" (not grant), **sign in** (not ownership message),
+**account value** (not equity), **stop-loss** and **take-profit** (not stop, target), **max loss per
+trade**, **daily loss limit**, **overall loss limit** (not drawdown), **news risk**, **funding fee**
+in % (never bps), **usual hourly move** (not ATR or hourly range), **price** (not mark), **blocked**
+(not refused), **View on Injective** (not explorer, on chain), **we** or **HaloTrade** (not the
+operator or the server). Codes, hashes and raw numbers go under a closed "More details" or "Details".
+The text the wallet signs (`tuning.py` settings line) still says "hourly range" and "bps": change it
+only together with its server tests.
+
+
+Each decision opens to its receipt: the SHA-256 of its record, fixed before any order, and the block
+whose memo carries it, with a "Verify" button that checks both in the browser (RUNBOOK 9i). It also
+shows what the agent looked at, the market read at that moment, the trades it
 recalled and what would prove it wrong, plus the rules' verdict with every check and the trend on
 four timeframes. `POST /onboard/agent` also returns why each cycle ran, the position's age and
 result so far in R, the wallet's memory (case count, up to 5 lessons, win rate and average R by
 side and trend) and the newest run's statistics (nulls when unknown, never a fake zero). A market
-panel shows the current market read and the headlines behind it, with links and source credit, and
-`GET /onboard/candles` draws the last 168 hourly candles (public market data, about 30 s cache).
+panel shows the current market read and the headlines behind it, with links and source credit, a
+"Breaking news" list that is for reading only (the agent never sees it), and
+`GET /onboard/candles` draws the chart's candles (1m, 5m, 15m, 1h, 4h or 1d; public market data,
+about 30 s cache). The chart is TradingView's Lightweight Charts (Apache 2.0, bundled, its logo off
+and a "Charts by TradingView" credit under the chart instead, so the CSP needs no inline style). The
+reader can add Bollinger bands, RSI and MACD (their own panes) to the EMAs and volume, zoom with the
+wheel, open it full screen, and click a move to read its decision. While the Overview or Chart page is open, the newest bar arrives over the WebSocket
+`/onboard/live` and is drawn in place; the candles are still read again every 60 s.
+
+The dashboard is six pages, one at a time, each with its own address: Overview (`#overview`: status,
+result, the numbers, the chat box, the position and the newest decision), Chart (the chart, the
+position and the decisions), Trades, Insights (the market panel and what it has learned), Backtest
+and Account (Telegram, setup, funds and access). On the Backtest page a result plays back on the
+hourly bars it was tested on (`bars` in the `/onboard/backtest` answer, from two days before the
+period; 4-hour bars past 45 days): candles appear one by one, each trade opens and closes where it
+did with its stop and target drawn, the account's value grows in a pane under the price, and a panel
+keeps the score. It can be paused, stepped, sped up, skipped to the next trade or the end, and scrubbed. Down the left on a wide screen, a bar along the
+bottom on a phone. A setup step that needs the owner flags Account and opens it once.

@@ -88,7 +88,7 @@ through the contact on our application.
 Early testnet prototype.
 
 - **Verified:** the full test suite on a mock chain, a real LLM driving the decision, research, analyst and chat lanes on that mock chain with live public market data, real read access to Injective testnet, and the live Telegram webhook.
-- **See it without a wallet:** <https://trade.dev.haloarena.ai/demo> shows the dashboard with made-up data.
+- **See it without a wallet:** <https://trade.dev.haloarena.ai/demo> shows the dashboard on the real market (live Binance candles from our server) with made-up trades placed on those prices; when the prices cannot be read it draws a made-up path instead.
 - **Not verified yet:** a transaction on any real chain, a real MetaMask signature, and Telegram commands from a linked account.
 
 ## Components
@@ -109,7 +109,9 @@ Early testnet prototype.
 | `src/halo_trade/chain/` | `injective.py` (real chain), `mock.py` (test double), `grants.py` (the grant list and its check) |
 | `src/halo_trade/db.py`, `config.py` | SQLite schema (`/data/halo.sqlite`) and all settings (`HALO_*`, see `.env.example`) |
 | `web/` | Onboarding, the dashboard, the `/demo` example account and the stats page, bundled with esbuild into the server image |
-| `scripts/ops.py` | Pause, resume, status, reset-risk (no dependencies, run against the database) |
+| `src/halo_trade/strategy_pages.py` | Strategies anyone can read and apply: publish, the list, one strategy's page and its replays |
+| `src/halo_trade/studio.py` | Making a strategy by talking: a model picks off the menus for a signed-in wallet, and keeps what they asked for that the menus cannot do |
+| `scripts/ops.py` | Pause, resume, status, reset-risk, hide-strategy (no dependencies, run against the database) |
 | `scripts/testnet_setup.py`, `scripts/testnet_cases.py` | Testnet-only wallet setup and on-chain behaviour cases |
 
 ## Tests
@@ -137,7 +139,7 @@ Do not run plain `docker compose up`. Always pass `-p halo-trade -f compose.yaml
 ```bash
 docker compose -p halo-trade -f compose.yaml up -d --build server
 curl -s http://127.0.0.1:18080/v1/health
-# Open http://127.0.0.1:18080/ for the page, /stats for the stats page.
+# Open http://127.0.0.1:18080/ for the page, /stats for the stats page, /record/<address> for a published account's record.
 docker compose -p halo-trade -f compose.yaml down
 ```
 

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HaloTrade: your AI trader, every move explained</title>
 <meta name="description" content="Pick a strategy and an AI trader runs it on Injective, explaining every decision. Your funds stay in your account.">
-<meta name="theme-color" content="#0a0a0a">
+<meta name="theme-color" content="#0c0c0b">
 <link rel="icon" href="{{FAVICON}}">
 <script src="{{THEME_JS}}"></script>
 <link rel="stylesheet" href="{{CSS}}">
@@ -14,61 +14,180 @@
 <header class="top">
   <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>Halo<b>Trade</b></span></a>
   <p class="net" id="network-note" hidden></p>
-  <nav><span class="wallet-chip" id="wallet-chip" hidden></span><a href="/stats">Stats</a><button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button></nav>
+  <nav><a class="nav-wide" href="/strategies">Strategies</a><span class="wallet-chip" id="wallet-chip" hidden></span><button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button></nav>
 </header>
-<p class="demo-banner" id="demo-banner" hidden>This is an example account. Every number and headline is made up, and no trade is real. <a href="/">Start your own</a></p>
+<p class="demo-banner" id="demo-banner" hidden><span class="demo-long" id="demo-banner-text">Example account. Every number and headline is made up; no trade is real.</span><span class="demo-short" id="demo-banner-short">Example account. Every number is made up.</span> <a href="/">Start your own</a></p>
 <main class="layout" id="layout">
   <section class="intro">
     <h1>Your AI trader.<br>Every move explained.</h1>
-    <p class="lede">Pick a strategy. We run it on Injective around the clock, with nothing to install.</p>
+    <p class="lede">Pick a strategy and the AI trades it for you.</p>
     <figure class="sample" aria-label="An example of how a decision appears">
-      <figcaption class="sample-head"><span>Example</span><span data-bind="ticker">BTC/USDC PERP</span></figcaption>
-      <p class="sample-action">Opened a long</p>
-      <blockquote class="sample-reason">The hourly trend is up and the pullback held. The target is twice as far as the stop.</blockquote>
-      <svg class="sample-chart" viewBox="0 0 400 96" aria-hidden="true">
-        <line class="sample-target" x1="0" y1="12" x2="400" y2="12"/>
-        <line class="sample-stop" x1="0" y1="84" x2="400" y2="84"/>
-        <path class="sample-price" d="M0 74C28 72 52 66 82 60S132 42 162 41 204 46 226 54 250 62 262 60"/>
-        <circle class="sample-halo" cx="262" cy="60" r="10"/>
-        <circle class="sample-entry" cx="262" cy="60" r="4"/>
+      <!-- Real hourly BTC candles (31 Oct to 1 Nov 2026); the trade on them is an example. -->
+      <figcaption class="sample-head"><span>Example, on real BTC hours of 31 Oct</span><span data-bind="ticker">BTC/USDC PERP</span></figcaption>
+      <p class="sample-action">Opened a long, betting the price rises</p>
+      <blockquote class="sample-reason">The price is rising this hour and the dip held, so I went long. I aim to win twice what I risk.</blockquote>
+      <svg class="sample-chart" viewBox="0 0 400 120" aria-hidden="true">
+        <line class="sample-target" x1="0" y1="6.4" x2="400" y2="6.4"/>
+        <line class="sample-stop" x1="0" y1="94.1" x2="400" y2="94.1"/>
+        <g class="sample-down"><line x1="6.5" y1="55.1" x2="6.5" y2="84.8"/><rect x="2.8" y="64.9" width="7.2" height="17.3"/></g>
+        <g class="sample-up"><line x1="19.4" y1="69.9" x2="19.4" y2="90.4"/><rect x="15.7" y="77.7" width="7.2" height="4.5"/></g>
+        <g class="sample-down"><line x1="32.3" y1="76.8" x2="32.3" y2="111.1"/><rect x="28.6" y="77.7" width="7.2" height="28.3"/></g>
+        <g class="sample-up"><line x1="45.2" y1="86.5" x2="45.2" y2="113.6"/><rect x="41.5" y="103.6" width="7.2" height="2.5"/></g>
+        <g class="sample-up"><line x1="58.1" y1="88.6" x2="58.1" y2="103.6"/><rect x="54.5" y="95.4" width="7.2" height="8.2"/></g>
+        <g class="sample-up"><line x1="71.0" y1="69.8" x2="71.0" y2="98.8"/><rect x="67.4" y="83.0" width="7.2" height="12.4"/></g>
+        <g class="sample-down"><line x1="83.9" y1="74.1" x2="83.9" y2="91.6"/><rect x="80.3" y="83.0" width="7.2" height="3.6"/></g>
+        <g class="sample-up"><line x1="96.8" y1="67.4" x2="96.8" y2="96.5"/><rect x="93.2" y="86.1" width="7.2" height="0.8"/></g>
+        <g class="sample-up"><line x1="109.7" y1="73.0" x2="109.7" y2="86.1"/><rect x="106.1" y="74.1" width="7.2" height="12.0"/></g>
+        <g class="sample-down"><line x1="122.6" y1="66.2" x2="122.6" y2="81.3"/><rect x="119.0" y="74.1" width="7.2" height="6.2"/></g>
+        <g class="sample-up"><line x1="135.5" y1="49.8" x2="135.5" y2="80.9"/><rect x="131.9" y="59.2" width="7.2" height="21.1"/></g>
+        <g class="sample-down"><line x1="148.4" y1="43.7" x2="148.4" y2="69.5"/><rect x="144.8" y="59.2" width="7.2" height="7.0"/></g>
+        <g class="sample-down"><line x1="161.3" y1="60.2" x2="161.3" y2="77.7"/><rect x="157.7" y="66.2" width="7.2" height="3.5"/></g>
+        <g class="sample-down"><line x1="174.2" y1="57.8" x2="174.2" y2="81.2"/><rect x="170.6" y="69.6" width="7.2" height="10.0"/></g>
+        <g class="sample-up"><line x1="187.1" y1="59.2" x2="187.1" y2="84.8"/><rect x="183.5" y="60.9" width="7.2" height="18.7"/></g>
+        <g class="sample-up"><line x1="200.0" y1="51.7" x2="200.0" y2="65.0"/><rect x="196.4" y="59.9" width="7.2" height="1.0"/></g>
+        <g class="sample-up"><line x1="212.9" y1="40.5" x2="212.9" y2="66.0"/><rect x="209.3" y="49.9" width="7.2" height="10.0"/></g>
+        <g class="sample-down"><line x1="225.8" y1="45.4" x2="225.8" y2="59.1"/><rect x="222.2" y="49.9" width="7.2" height="8.6"/></g>
+        <g class="sample-down"><line x1="238.7" y1="52.2" x2="238.7" y2="66.1"/><rect x="235.1" y="58.5" width="7.2" height="4.5"/></g>
+        <g class="sample-down"><line x1="251.6" y1="57.4" x2="251.6" y2="65.6"/><rect x="248.0" y="63.0" width="7.2" height="1.9"/></g>
+        <g class="sample-up"><line x1="264.5" y1="53.0" x2="264.5" y2="78.2"/><rect x="260.9" y="53.2" width="7.2" height="11.7"/></g>
+        <g class="sample-down"><line x1="277.4" y1="43.8" x2="277.4" y2="68.8"/><rect x="273.8" y="53.2" width="7.2" height="14.1"/></g>
+        <g class="sample-up"><line x1="290.3" y1="62.5" x2="290.3" y2="71.6"/><rect x="286.7" y="64.8" width="7.2" height="2.5"/></g>
+        <g class="sample-up is-later"><line x1="303.2" y1="49.1" x2="303.2" y2="71.2"/><rect x="299.6" y="52.6" width="7.2" height="12.2"/></g>
+        <g class="sample-up is-later"><line x1="316.1" y1="42.5" x2="316.1" y2="55.6"/><rect x="312.5" y="48.3" width="7.2" height="4.4"/></g>
+        <g class="sample-up is-later"><line x1="329.0" y1="28.4" x2="329.0" y2="55.7"/><rect x="325.4" y="47.2" width="7.2" height="1.1"/></g>
+        <g class="sample-up is-later"><line x1="341.9" y1="33.4" x2="341.9" y2="47.8"/><rect x="338.3" y="40.6" width="7.2" height="6.6"/></g>
+        <g class="sample-up is-later"><line x1="354.8" y1="34.2" x2="354.8" y2="49.1"/><rect x="351.2" y="38.8" width="7.2" height="1.8"/></g>
+        <g class="sample-up is-later"><line x1="367.7" y1="27.0" x2="367.7" y2="42.3"/><rect x="364.1" y="27.6" width="7.2" height="11.1"/></g>
+        <g class="sample-up is-later"><line x1="380.6" y1="12.1" x2="380.6" y2="30.8"/><rect x="377.0" y="17.4" width="7.2" height="10.2"/></g>
+        <g class="sample-down is-later"><line x1="393.5" y1="17.4" x2="393.5" y2="37.5"/><rect x="389.9" y="17.4" width="7.2" height="4.5"/></g>
+        <circle class="sample-entry" cx="290.3" cy="64.8" r="3.5"/>
       </svg>
       <dl class="sample-levels">
-        <div><dt>Entry</dt><dd>74,132</dd></div>
-        <div><dt>Stop</dt><dd>73,420</dd></div>
-        <div><dt>Target</dt><dd>75,556</dd></div>
+        <div><dt>Entry</dt><dd>77,522.60</dd></div>
+        <div><dt><button type="button" class="term" popovertarget="def-stop">Stop-loss</button></dt><dd>77,245.00</dd></div>
+        <div><dt><button type="button" class="term" popovertarget="def-take">Take-profit</button></dt><dd>78,077.00</dd></div>
       </dl>
+      <!-- The seal: this decision's fingerprint, drawn as seal.js draws every one. -->
+      <p class="sample-sealed"><svg class="seal seal-md is-locked" viewBox="-50 -50 100 100" aria-hidden="true" focusable="false"><path class="seal-ticks" d="M0.00 -25.50L0.00 -43.87M4.97 -25.01L7.57 -38.04M9.76 -23.56L14.05 -33.92M14.17 -21.20L20.01 -29.95M18.03 -18.03L30.71 -30.71M21.20 -14.17L27.45 -18.34M23.56 -9.76L38.09 -15.78M25.01 -4.97L30.16 -6.00M25.50 0.00L43.05 0.00M25.01 4.97L36.44 7.25M23.56 9.76L30.73 12.73M21.20 14.17L24.68 16.49M18.03 18.03L27.78 27.78M14.17 21.20L16.81 25.15M9.76 23.56L12.80 30.91M4.97 25.01L7.30 36.69M0.00 25.50L0.00 38.10M-4.97 25.01L-7.97 40.07M-9.76 23.56L-14.75 35.60M-14.17 21.20L-23.29 34.86M-18.03 18.03L-27.34 27.34M-21.20 14.17L-26.15 17.47M-23.56 9.76L-40.30 16.69M-25.01 4.97L-32.38 6.44M-25.50 0.00L-39.85 0.00M-25.01 -4.97L-42.23 -8.40M-23.56 -9.76L-29.23 -12.11M-21.20 -14.17L-24.74 -16.53M-18.03 -18.03L-25.83 -25.83M-14.17 -21.20L-16.53 -24.74M-9.76 -23.56L-15.56 -37.57M-4.97 -25.01L-7.31 -36.75"/><circle class="seal-ring" r="23" pathLength="100" transform="rotate(-90)"/></svg><span>Its reasons were locked on Injective before the order. Not even we can change them.</span></p>
     </figure>
     <p class="trust">Your funds stay in your account. Only you can withdraw.</p>
     <p class="example"><a href="/demo">See an example account</a></p>
   </section>
 
+  <nav class="views" id="views" aria-label="Dashboard" hidden>
+    <div class="views-quote" id="views-quote" hidden>
+      <p class="views-ticker" data-bind="ticker">BTC/USDC PERP</p>
+      <p class="views-price"><span id="views-price"></span><span class="views-change" id="views-change"></span></p>
+    </div>
+    <a class="views-status" id="views-status" href="#overview" title="Stop the agent or close the position on the Overview" hidden></a>
+    <ul>
+      <li><a href="#overview" data-view="overview"><span class="view-icon" aria-hidden="true"></span><span>Overview</span></a></li>
+      <li><a href="#chart" data-view="chart"><span class="view-icon" aria-hidden="true"></span><span>Chart</span></a></li>
+      <li><a href="#trades" data-view="trades"><span class="view-icon" aria-hidden="true"></span><span>Trades</span></a></li>
+      <li><a href="#insights" data-view="insights"><span class="view-icon" aria-hidden="true"></span><span>Insights</span></a></li>
+      <li><a href="#backtest" data-view="backtest"><span class="view-icon" aria-hidden="true"></span><span>Backtest</span></a></li>
+      <li><a href="#account" data-view="account"><span class="view-icon" aria-hidden="true"></span><span>Account</span><span class="view-flag" id="views-account-flag" hidden><span class="visually-hidden">, needs you</span></span></a></li>
+    </ul>
+  </nav>
+
   <div class="flow">
+
+    <!-- Opened from a strategy's page (/?strategy=<id>): its rules, with this wallet's own limits. -->
+    <section class="pane apply-card" id="apply-card" hidden aria-labelledby="apply-title">
+      <div class="pane-head"><h3 id="apply-title">Apply a strategy</h3><button type="button" class="inline" id="apply-dismiss">Not now</button></div>
+      <p class="apply-name"><a id="apply-link" href="/strategies"></a></p>
+      <p class="step-note small" id="apply-by"></p>
+      <ul class="chips apply-changes" id="apply-changes" aria-label="What it changed"></ul>
+      <p class="step-note" id="apply-note"></p>
+      <p class="step-note caution" id="apply-caution" hidden>Once started, the agent can open a trade right away.</p>
+      <p class="error" role="alert" id="apply-error" hidden></p>
+      <div class="actions"><button type="button" class="primary" id="apply-go" hidden>Switch my agent to it</button></div>
+    </section>
 
     <section class="agent" id="agent" hidden aria-labelledby="agent-title">
       <h2 class="visually-hidden" id="agent-title">Agent</h2>
+      <!-- What needs attention now, above every page: an open position with no stop-loss, and
+           figures that could not be refreshed. -->
+      <div class="alert-bar alarm" id="stop-alarm" role="alert" hidden>
+        <div class="alert-text">
+          <p class="alert-title" id="stop-alarm-title"></p>
+          <p id="stop-alarm-text"></p>
+        </div>
+        <button type="button" class="danger" id="stop-alarm-close">Close position</button>
+      </div>
+      <div class="alert-bar alarm" id="chain-bar" role="alert" hidden>
+        <div class="alert-text">
+          <p class="alert-title" id="chain-title"></p>
+          <p>Nothing can trade until it does, not even a stop-loss. Stop-losses stay in place and work again once it restarts.</p>
+        </div>
+      </div>
+      <div class="alert-bar alarm" id="access-bar" role="alert" hidden>
+        <div class="alert-text">
+          <p class="alert-title">Trading access has ended, so your agent cannot trade.</p>
+          <p id="access-bar-text">An open position keeps its stop-loss on Injective. Allow trading again to restart.</p>
+        </div>
+        <button type="button" class="primary" id="access-bar-allow">Allow trading</button>
+      </div>
+      <div class="alert-bar note" id="funds-bar" role="alert" hidden>
+        <div class="alert-text">
+          <p class="alert-title" id="funds-bar-title"></p>
+          <p>Add funds, then start it again.</p>
+        </div>
+        <button type="button" class="primary" id="funds-bar-add">Add funds</button>
+      </div>
+      <div class="alert-bar note" id="halt-bar" role="status" hidden>
+        <div class="alert-text">
+          <p class="alert-title">HaloTrade has paused trading for every agent.</p>
+          <p>Your money stays in your account and you can still withdraw. Open trades keep their stop-loss on Injective.</p>
+        </div>
+      </div>
+      <div class="alert-bar note" id="stale-bar" hidden>
+        <p class="alert-text alert-title" id="stale-text" role="status"></p>
+        <button type="button" id="stale-retry">Try again</button>
+      </div>
 
+      <div class="view" id="view-overview" data-view="overview">
+      <!-- A moment worth stopping on: a trade that just ended, or the agent's first trade. Once. -->
+      <section class="moment" id="moment" hidden aria-labelledby="moment-title">
+        <div class="moment-body">
+          <span class="moment-kicker" id="moment-kicker"></span>
+          <h3 class="moment-title" id="moment-title"></h3>
+          <span class="moment-text" id="moment-text"></span>
+        </div>
+        <div class="moment-actions">
+          <button type="button" id="moment-open">See it on the chart</button>
+          <button type="button" class="inline" id="moment-dismiss">Dismiss</button>
+        </div>
+      </section>
       <header class="dash-head" id="headline">
         <div class="dash-top">
           <p class="agent-status" id="agent-status" role="status" tabindex="-1"></p>
           <div class="dash-controls">
             <div class="actions" id="agent-actions">
-              <button type="button" id="close-btn" hidden>Close position</button>
               <button type="button" id="stop-btn" hidden>Stop agent</button>
               <button type="button" id="start-again-btn" hidden>Start again</button>
-            </div>
-            <div class="agent-confirm" id="close-confirm" hidden>
-              <p>Close at market now?</p>
-              <div class="actions">
-                <button type="button" id="close-yes" class="danger">Close now</button>
-                <button type="button" id="close-no">Keep open</button>
-              </div>
             </div>
             <p class="step-note small" id="stop-note" hidden>Stopping does not close a position.</p>
           </div>
         </div>
-        <p class="agent-line" id="agent-signin" hidden>Your session ended. <button type="button" class="inline" id="agent-signin-btn">Sign in again</button></p>
-        <p class="step-note small" id="agent-note" hidden></p>
+        <div class="signin-again" id="agent-signin" hidden>
+          <p class="signin-title">Your session ended.</p>
+          <p class="signin-text" id="agent-signin-text"></p>
+          <div class="signin-actions" id="agent-signin-actions">
+            <button type="button" class="primary" id="agent-signin-btn">Sign in again</button>
+          </div>
+        </div>
+        <!-- The agent, in its own words: what it holds or waits for, with the numbers it will act on. -->
+        <p class="agent-say" id="agent-say" hidden></p>
+        <!-- The rule the owner gave the agent in the chat, while it lasts (HALO_CHAT_ACTS and the example). -->
+        <p class="agent-rule" id="agent-rule" hidden><span class="agent-rule-label">Your rule</span> <span id="agent-rule-text"></span> <span class="agent-rule-until" id="agent-rule-until"></span></p>
         <p class="error" role="alert" data-error hidden></p>
+        <!-- While the first read of the agent is on its way: the shape of what is coming, not a blank. -->
+        <div class="skeleton" id="dash-skeleton" aria-hidden="true" hidden>
+          <span class="sk sk-number"></span>
+          <span class="sk sk-line"></span>
+          <div class="sk-tiles"><span class="sk sk-tile"></span><span class="sk sk-tile"></span><span class="sk sk-tile"></span><span class="sk sk-tile"></span></div>
+        </div>
         <div class="dash-numbers">
           <div class="result" id="result" hidden>
             <div class="result-figures">
@@ -83,17 +202,18 @@
             </div>
           </div>
           <dl class="kpis" id="agent-facts" hidden>
+            <div class="kpi-limit"><dt><button type="button" class="term" popovertarget="def-limit">Today&#39;s loss limit</button></dt><dd id="agent-limit"></dd><div id="limit-meter"></div><p class="limit-left" id="limit-left" hidden></p></div>
+            <div><dt>Account value</dt><dd id="agent-equity"></dd></div>
+            <div><dt><button type="button" class="term" popovertarget="def-winrate">Win rate</button></dt><dd id="agent-winrate"></dd></div>
             <div><dt>Strategy</dt><dd id="agent-preset"></dd></div>
-            <div><dt>Equity</dt><dd id="agent-equity"></dd></div>
-            <div><dt>Win rate</dt><dd id="agent-winrate"></dd></div>
-            <div class="kpi-limit"><dt>Today&#39;s loss limit</dt><dd id="agent-limit"></dd><div id="limit-meter"></div></div>
           </dl>
         </div>
-        <div class="ask" id="ask" hidden>
+        <div class="ask pane" id="ask" hidden>
           <form class="ask-form" id="ask-form">
             <label class="visually-hidden" for="ask-input">Ask your agent</label>
+            <img class="ask-face" id="ask-face" alt="" hidden>
             <input type="text" id="ask-input" maxlength="2000" autocomplete="off" enterkeyhint="send" placeholder="Ask your agent anything">
-            <button type="submit" class="primary" id="ask-send">Ask</button>
+            <button type="submit" class="ask-send" id="ask-send">Send</button>
           </form>
           <div class="ask-chips">
             <button type="button" class="ask-chip" data-ask="How is it going so far?">How is it going?</button>
@@ -101,47 +221,87 @@
             <button type="button" class="ask-chip" data-ask="Make my settings safer.">Make it safer</button>
           </div>
         </div>
-        <details class="tech agent-settings" id="agent-settings" hidden>
-          <summary>Settings</summary>
-          <ul id="agent-settings-list"></ul>
-        </details>
       </header>
 
-      <section class="pane position" id="position-pane" hidden aria-labelledby="position-title">
-        <div class="pane-head"><h3 id="position-title">Position</h3><span class="pane-note" id="position-age"></span></div>
-        <dl class="facts position-now">
-          <dt>Position</dt><dd id="agent-position"></dd>
-          <dt>Unrealized</dt><dd id="agent-pnl"></dd>
-        </dl>
-        <div class="ladder" id="position-ladder" hidden></div>
-        <dl class="facts" id="position-facts">
-          <dt>Stop-loss</dt><dd id="agent-stop"><span id="agent-stop-price"></span> <a id="agent-stop-link" target="_blank" rel="noopener noreferrer" hidden>On chain</a></dd>
-          <dt>If stopped</dt><dd id="agent-loss"></dd>
-          <dt>Take-profit</dt><dd id="agent-take"></dd>
-          <dt>Exit rule</dt><dd id="agent-exit"></dd>
-        </dl>
-        <div class="waiting" id="waiting" hidden>
-          <p class="waiting-title" id="waiting-title"></p>
-          <ul class="checks" id="waiting-list"></ul>
-        </div>
-      </section>
+      <div class="now" id="now" hidden>
+        <section class="pane now-card" id="now-position" aria-labelledby="now-position-title">
+          <div class="pane-head"><h3 id="now-position-title">Position</h3><a class="pane-link" href="#chart">Open chart</a></div>
+          <p class="now-quote"><span data-bind="ticker">BTC/USDC PERP</span><span class="now-price" id="now-price"></span><span class="live-badge" id="now-live" data-state="off" hidden>Live</span></p>
+          <p class="now-line" id="now-position-line"></p>
+          <p class="now-pnl" id="now-pnl" hidden><span class="now-pnl-value" id="now-pnl-value"></span> <span class="now-pnl-note">If closed now, before fees</span></p>
+          <div class="ladder now-ladder" id="now-ladder" hidden></div>
+          <!-- The same three tiles as on the Chart page: what the trade risks, what it aims for, how big it is. -->
+          <dl class="levels" id="now-levels" hidden>
+            <div class="level"><dt><button type="button" class="term" popovertarget="def-stop">Stop-loss</button></dt><dd><span class="level-price" id="now-stop"></span><span class="level-money" id="now-stop-money"></span></dd></div>
+            <div class="level"><dt><button type="button" class="term" popovertarget="def-take">Take-profit</button></dt><dd><span class="level-price" id="now-take"></span><span class="level-money" id="now-take-money"></span></dd></div>
+            <div class="level"><dt>Size</dt><dd><span class="level-price" id="now-size"></span><span class="level-money" id="now-size-note"></span></dd></div>
+          </dl>
+          <p class="step-note small" id="now-wait" hidden></p>
+          <!-- Moved into whichever position card is showing, the Overview's or the Chart page's. -->
+          <div class="now-actions" id="close-actions">
+            <button type="button" id="close-btn" hidden>Close position</button>
+            <div class="agent-confirm" id="close-confirm" hidden>
+              <p class="close-ask-title">Close now at the current price?</p>
+              <p class="close-ask" id="close-ask"></p>
+              <div class="actions">
+                <button type="button" id="close-yes" class="danger">Close now</button>
+                <button type="button" id="close-no">Keep open</button>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="pane now-card" id="now-decision" aria-labelledby="now-decision-title">
+          <div class="pane-head"><h3 id="now-decision-title">Latest decision</h3><a class="pane-link" id="now-decisions-link" href="#chart">All decisions</a></div>
+          <p class="step-note small empty" id="now-decision-empty" hidden>No decisions yet. The first check shows here.</p>
+          <div class="now-decision" id="now-decision-body"></div>
+        </section>
+      </div>
+      </div>
 
-      <div class="dash-row dash-main">
+      <div class="view" id="view-chart" data-view="chart" hidden>
+      <div class="dash-main">
         <section class="pane chart-pane" id="chart-pane" hidden aria-labelledby="chart-title">
           <div class="chart-head">
             <div class="chart-quote">
               <h3 id="chart-title" data-bind="ticker">BTC/USDC PERP</h3>
               <p class="chart-price" id="chart-price"></p>
               <p class="chart-change" id="chart-change"></p>
-              <p class="chart-ohlc" id="chart-ohlc" hidden></p>
+              <p class="live-badge" id="chart-live" data-state="off" hidden></p>
             </div>
-            <div class="segmented" role="group" aria-label="Chart range">
-              <button type="button" data-range="24" aria-pressed="false">1D</button>
-              <button type="button" data-range="72" aria-pressed="true">3D</button>
-              <button type="button" data-range="168" aria-pressed="false">7D</button>
+            <div class="chart-utility">
+              <details class="chart-menu" id="chart-indicators">
+                <summary>Indicators</summary>
+                <fieldset class="chart-menu-list">
+                  <legend class="visually-hidden">Indicators on the chart</legend>
+                  <label><input type="checkbox" name="indicator" value="ema"> Moving averages (EMA 20, 50)</label>
+                  <label><input type="checkbox" name="indicator" value="bb"> Bollinger bands 20, 2</label>
+                  <label><input type="checkbox" name="indicator" value="volume"> Volume</label>
+                  <label><input type="checkbox" name="indicator" value="rsi"> RSI 14 (overbought or oversold)</label>
+                  <label><input type="checkbox" name="indicator" value="macd"> MACD (momentum)</label>
+                </fieldset>
+              </details>
+              <div class="chart-tools" id="chart-tools" role="group" aria-label="Zoom">
+                <button type="button" id="chart-zoom-out" aria-label="Zoom out">&minus;</button>
+                <button type="button" id="chart-zoom-in" aria-label="Zoom in">+</button>
+                <button type="button" id="chart-expand" class="chart-expand" aria-pressed="false" aria-label="Full screen"></button>
+              </div>
+            </div>
+            <div class="chart-controls">
+              <div class="segmented" role="group" aria-label="Candle length">
+                <button type="button" data-interval="1m" aria-pressed="false">1m</button>
+                <button type="button" data-interval="5m" aria-pressed="false">5m</button>
+                <button type="button" data-interval="15m" aria-pressed="false">15m</button>
+                <button type="button" data-interval="1h" aria-pressed="true">1H</button>
+                <button type="button" data-interval="4h" aria-pressed="false">4H</button>
+                <button type="button" data-interval="1d" aria-pressed="false">1D</button>
+              </div>
+              <div class="segmented chart-sources" role="group" aria-label="Candles from">
+                <button type="button" data-source="binance" aria-pressed="true">Binance</button>
+                <button type="button" data-source="injective" aria-pressed="false">Injective</button>
+              </div>
             </div>
           </div>
-          <div class="price-chart" id="price-chart"></div>
+          <div class="price-chart" id="price-chart" role="img" aria-label="Price chart"></div>
           <p class="step-note small" id="chart-empty" hidden>Price history is not available right now.</p>
           <div class="chart-foot">
             <ul class="chart-key" aria-hidden="true">
@@ -150,48 +310,111 @@
               <li class="key-loss">Exit at a loss</li>
               <li class="key-check">Checked, no trade</li>
             </ul>
-            <p class="chart-source" id="chart-source" hidden>Candles from Binance BTCUSDT. Orders fill on Injective.</p>
+            <p class="chart-source"><span id="chart-source" hidden></span> <button type="button" class="term" id="chart-source-help" popovertarget="def-source" hidden>Why two sources?</button> <a class="chart-credit" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charts by TradingView</a></p>
           </div>
         </section>
 
-        <section class="pane feed" id="agent-decisions" hidden aria-labelledby="decisions-title">
-          <h3 id="decisions-title">Decisions</h3>
-          <p class="step-note small" id="decisions-empty" hidden>No decisions yet.</p>
-          <ol class="decisions" id="decisions-list"></ol>
-          <button type="button" class="inline" id="decisions-more" hidden>Show more</button>
-        </section>
+        <div class="dash-side">
+          <section class="pane position" id="position-pane" hidden aria-labelledby="position-title">
+            <div class="pane-head"><h3 id="position-title">Position</h3><span class="pane-note" id="position-age"></span></div>
+            <dl class="facts position-now">
+              <dt>Position</dt><dd id="agent-position"></dd>
+              <dt>If closed now, before fees</dt><dd id="agent-pnl"></dd>
+            </dl>
+            <div class="ladder" id="position-ladder" hidden></div>
+            <dl class="levels" id="position-risk" hidden>
+              <div class="level" id="agent-stop"><dt><button type="button" class="term" popovertarget="def-stop">Stop-loss</button></dt><dd><span class="level-price" id="agent-stop-price"></span><span class="level-money" id="agent-loss"></span><a class="level-link" id="agent-stop-link" target="_blank" rel="noopener noreferrer" hidden>View on Injective</a></dd></div>
+              <div class="level"><dt><button type="button" class="term" popovertarget="def-take">Take-profit</button></dt><dd><span class="level-price" id="agent-take"></span><span class="level-money" id="agent-gain"></span></dd></div>
+              <div class="level"><dt>Size</dt><dd><span class="level-price" id="agent-size"></span><span class="level-money" id="agent-size-note"></span></dd></div>
+            </dl>
+            <dl class="facts" id="position-facts">
+              <dt><button type="button" class="term" popovertarget="def-exit">Exit rule</button></dt><dd id="agent-exit"></dd>
+            </dl>
+            <div class="waiting" id="waiting" hidden>
+              <p class="waiting-title" id="waiting-title"></p>
+              <ul class="checks" id="waiting-list"></ul>
+            </div>
+          </section>
+
+          <section class="pane feed" id="agent-decisions" hidden aria-labelledby="decisions-title">
+            <h3 id="decisions-title">Decisions</h3>
+            <details class="tech flow-fold" id="dash-flow" hidden>
+              <summary>How each check works</summary>
+              <p class="flow-note">Every check follows these steps, with the settings it runs now. Each decision below is what one check did.</p>
+              <ol class="flow-list" id="dash-flow-list"></ol>
+            </details>
+            <p class="step-note small empty" id="decisions-empty" hidden>No decisions yet. Each check of the market shows here, with its reason.</p>
+            <ol class="decisions" id="decisions-list"></ol>
+            <button type="button" class="inline" id="decisions-more" hidden>Show more</button>
+          </section>
+        </div>
+      </div>
       </div>
 
-      <div class="dash-row">
-        <section class="pane market" id="market" hidden aria-labelledby="market-title">
-          <h3 id="market-title">Market</h3>
-          <dl class="facts" id="market-facts">
-            <dt>Read</dt><dd id="market-read"></dd>
-            <dt>Event risk</dt><dd id="market-risk"></dd>
-            <dt>In the news</dt><dd id="market-themes"></dd>
-            <dt>Funding</dt><dd id="market-funding"></dd>
-            <dt>Fear and Greed</dt><dd id="market-fear"><span id="market-fear-value"></span> <a href="https://alternative.me/crypto/fear-and-greed-index/" target="_blank" rel="noopener noreferrer">alternative.me</a></dd>
+      <div class="view" id="view-trades" data-view="trades" hidden>
+        <section class="pane" id="agent-trades" hidden aria-labelledby="trades-title">
+          <div class="pane-head"><h3 id="trades-title">Trades</h3><span class="pane-note" id="trades-count"></span></div>
+          <dl class="trade-stats" id="trades-stats" hidden>
+            <div><dt>Closed trades</dt><dd id="trades-total"></dd></div>
+            <div><dt><button type="button" class="term" popovertarget="def-winrate">Win rate</button></dt><dd id="trades-winrate"></dd></div>
+            <div><dt>Net result</dt><dd id="trades-net"></dd></div>
+            <div><dt>Average hold</dt><dd id="trades-hold"></dd></div>
           </dl>
-          <p class="market-summary" id="market-summary" hidden></p>
-          <ol class="market-news" id="market-news" hidden></ol>
-        </section>
-
-        <section class="pane memory" id="memory" hidden aria-labelledby="memory-title">
-          <div class="pane-head"><h3 id="memory-title">What it has learned</h3><span class="pane-note" id="memory-count"></span></div>
-          <p class="step-note small" id="memory-empty">Lessons appear after the first closed trade.</p>
-          <ol class="lessons" id="memory-lessons" hidden></ol>
-          <ul class="playbook" id="memory-playbook" hidden></ul>
-          <p class="step-note small" id="memory-note" hidden>R is a result measured in units of the trade&#39;s planned loss.</p>
+          <p class="step-note small empty" id="trades-empty" hidden>No trades yet. Each one shows here once it closes.</p>
+          <div class="trades-head" id="trades-head" aria-hidden="true" hidden><span>Closed</span><span>Trade</span><span>Ended by</span><span>Held</span><span>Entry → exit</span><span>Result</span></div>
+          <ol class="trades" id="trades-list"></ol>
         </section>
       </div>
 
-      <section class="pane" id="agent-trades" hidden aria-labelledby="trades-title">
-        <h3 id="trades-title">Trades</h3>
-        <p class="step-note small" id="trades-empty" hidden>No trades yet.</p>
-        <ol class="trades" id="trades-list"></ol>
+      <div class="view" id="view-insights" data-view="insights" hidden>
+        <div class="insights">
+          <section class="pane market" id="market" hidden aria-labelledby="market-title">
+            <h3 id="market-title">Market</h3>
+            <dl class="kpis market-tiles" id="market-facts">
+              <div><dt>Outlook</dt><dd id="market-read"></dd></div>
+              <div><dt>News risk</dt><dd id="market-risk"></dd></div>
+              <div><dt><button type="button" class="term" popovertarget="def-funding">Funding fee</button></dt><dd id="market-funding"></dd></div>
+              <div class="market-fear-tile"><dt><button type="button" class="term" popovertarget="def-fear">Fear and Greed</button></dt><dd id="market-fear"><span id="market-fear-value"></span> <a href="https://alternative.me/crypto/fear-and-greed-index/" target="_blank" rel="noopener noreferrer">alternative.me</a></dd></div>
+              <div class="market-themes-tile"><dt>In the news</dt><dd id="market-themes"></dd></div>
+            </dl>
+            <p class="market-summary" id="market-summary" hidden></p>
+            <ol class="market-news" id="market-news" hidden></ol>
+            <div class="market-flash" id="market-flash-block" hidden>
+              <h4 class="market-flash-title">Breaking news</h4>
+              <p class="market-flash-note">For reading only. The agent does not see these.</p>
+              <ol class="market-news" id="market-flash"></ol>
+            </div>
+          </section>
+
+          <section class="pane memory" id="memory" hidden aria-labelledby="memory-title">
+            <div class="pane-head"><h3 id="memory-title">What it has learned</h3><span class="pane-note" id="memory-count"></span></div>
+            <p class="step-note small empty" id="memory-empty">Lessons appear after the first closed trade.</p>
+            <p class="memory-sub" id="memory-lessons-title" hidden>Lessons from past trades</p>
+            <ol class="lessons" id="memory-lessons" hidden></ol>
+            <p class="memory-sub" id="memory-playbook-title" hidden>How each kind of trade has gone</p>
+            <ul class="playbook" id="memory-playbook" hidden></ul>
+            
+          </section>
+        </div>
+      </div>
+
+      <div class="view" id="view-backtest" data-view="backtest" hidden>
+      <section class="pane backtest-pane" id="backtest-pane" hidden aria-labelledby="backtest-title">
+        <div class="pane-head"><h3 id="backtest-title">Backtest</h3><span class="pane-note">Rules only, on past prices</span></div>
+        <div id="dash-backtest"></div>
+        <div class="publish" id="dash-publish" hidden></div>
+        <p class="step-note small"><a href="/strategies">See strategies other people made</a></p>
       </section>
+      </div>
     </section>
 
+    <div class="view view-account" id="view-account" data-view="account">
+    <h2 class="view-title" id="account-page-title">Account</h2>
+    <p class="pane account-demo" id="account-demo" hidden>The example has no wallet to fund or revoke.</p>
+    <details class="manage tech agent-settings" id="agent-settings" hidden>
+          <summary>Agent settings</summary>
+          <ul id="agent-settings-list"></ul>
+        </details>
     <section class="manage agent-telegram" id="agent-telegram" hidden aria-labelledby="telegram-title">
       <div class="manage-head">
         <h2 id="telegram-title">Telegram</h2>
@@ -200,7 +423,20 @@
         <button type="button" id="telegram-connect">Connect Telegram</button>
         <button type="button" id="telegram-disconnect" hidden>Disconnect</button>
       </div>
+      <p class="manage-desc">Get its decisions and results as messages, and pause it from Telegram.</p>
       <p class="step-note small" id="telegram-hint" hidden>Press Connect in Telegram to finish.</p>
+      <p class="error" role="alert" data-error hidden></p>
+    </section>
+    <section class="manage agent-telegram agent-record" id="agent-record" hidden aria-labelledby="record-share-title">
+      <div class="manage-head">
+        <h2 id="record-share-title">Public record</h2>
+        <p id="record-share-state" hidden>Anyone with the link can read it</p>
+        <a id="record-share-open" target="_blank" rel="noopener" hidden>Open the record</a>
+        <button type="button" id="record-share-on">Make it public</button>
+        <button type="button" id="record-share-off" hidden>Make it private</button>
+      </div>
+      <p class="manage-desc">A page anyone can open: every trade, the agent&#39;s reason for it, and its settings. The reader&#39;s own browser checks it all against Injective. It always shows everything, from the first decision.</p>
+      <p class="error" role="alert" data-error hidden></p>
     </section>
 
     <section class="setup" id="setup" aria-label="Setup">
@@ -211,17 +447,17 @@
           <div class="step-main">
             <div class="step-head"><h2>Connect your wallet</h2><p class="step-status" data-status></p><button type="button" class="step-toggle" data-toggle hidden>Show details</button></div>
             <div class="step-body">
-              <p class="step-note">Free, with no transaction. It only proves this wallet is yours. Sign on <span data-bind="host">this site</span> only.</p>
-              <dl class="kv" id="connect-info" hidden>
-                <dt>Wallet</dt><dd data-bind="eth"></dd>
-                <dt>Injective address</dt><dd data-bind="inj"></dd>
-                <dt>Subaccount</dt><dd data-bind="sub"></dd>
-              </dl>
+              <p class="step-note">Signing is free and only proves the wallet is yours. Sign only on <span data-bind="host">this site</span>.</p>
               <p class="error" role="alert" data-error hidden></p>
               <div class="actions">
                 <button type="button" id="connect-btn" class="primary">Connect MetaMask</button>
-                <button type="button" id="prove-btn" class="primary" hidden>Sign ownership message</button>
+                <button type="button" id="prove-btn" class="primary" hidden>Sign in with MetaMask</button>
               </div>
+              <dl class="kv" id="connect-info" hidden>
+                <dt>Wallet</dt><dd data-bind="eth"></dd>
+                <dt>Injective address</dt><dd data-bind="inj"></dd>
+                <dt>Trading account</dt><dd data-bind="sub"></dd>
+              </dl>
               <p class="step-note small" id="no-wallet" hidden>No wallet found. Install MetaMask, or open this page in its app browser.</p>
             </div>
           </div>
@@ -234,12 +470,13 @@
             <div class="step-body">
               <dl class="kv">
                 <dt>In your wallet</dt><dd id="wallet-usdc">Not checked yet</dd>
-                <dt>In the subaccount</dt><dd id="sub-usdc">Not checked yet</dd>
-                <dt>Allowed</dt><dd><span data-bind="min-deposit">50</span> to <span data-bind="max-deposit">200</span> USDC</dd>
+                <dt>In your trading account</dt><dd id="sub-usdc">Not checked yet</dd>
+                <dt>Deposit limit</dt><dd><span data-bind="min-deposit">50</span> to <span data-bind="max-deposit">200</span> USDC</dd>
               </dl>
               <label class="field" for="amount-input"><span>Amount</span>
                 <input id="amount-input" type="text" inputmode="decimal" autocomplete="off" placeholder="50">
               </label>
+              <div class="amount-chips" id="amount-chips" role="group" aria-label="Quick amounts"></div>
               <p class="step-note small">Trading can lose some or all of this deposit.</p>
               <p class="error" role="alert" data-error hidden></p>
               <p class="step-note small" data-note hidden></p>
@@ -253,18 +490,19 @@
         <li class="step" id="step-grant" data-state="pending">
           <div class="num" aria-hidden="true">3</div>
           <div class="step-main">
-            <div class="step-head"><h2>Grant trading access</h2><p class="step-status" data-status></p><button type="button" class="step-toggle" data-toggle hidden>Show details</button></div>
+            <div class="step-head"><h2>Allow trading</h2><p class="step-status" data-status></p><button type="button" class="step-toggle" data-toggle hidden>Show details</button></div>
             <div class="step-body">
-              <div class="permission" aria-label="What this grant allows">
-                <p class="perm-line">Can place market, stop and take-profit orders on the <span data-bind="asset">BTC</span> perp, and cancel them.</p>
-                <p class="perm-line">Cannot withdraw or transfer.</p>
+              <div class="permission" aria-label="What this allows">
+                <p class="perm-line"><span>Can buy and sell <span data-bind="asset">BTC</span> futures for you, set stop-loss and take-profit orders, and cancel them.</span></p>
+                <p class="perm-line"><span>Cannot withdraw or move your funds.</span></p>
+                <p class="perm-line perm-time"><span id="grant-length">Lasts 30 days. You can revoke it any time.</span></p>
               </div>
               <details class="tech">
                 <summary>What you will sign</summary>
                 <dl class="kv">
                   <dt>Market</dt><dd data-bind="ticker">BTC/USDC PERP</dd>
                   <dt>Market ID</dt><dd id="market-id"></dd>
-                  <dt>Subaccount</dt><dd data-bind="sub">Connect your wallet first</dd>
+                  <dt>Trading account</dt><dd data-bind="sub">Connect your wallet first</dd>
                   <dt>Grantee (our server)</dt><dd data-bind="grantee"></dd>
                   <dt>Expires</dt><dd id="grant-expiry"></dd>
                 </dl>
@@ -273,7 +511,7 @@
               <p class="error" role="alert" data-error hidden></p>
               <p class="step-note small" data-note hidden></p>
               <div class="actions">
-                <button type="button" id="grant-btn" class="primary">Sign the grant</button>
+                <button type="button" id="grant-btn" class="primary">Allow trading</button>
               </div>
             </div>
           </div>
@@ -287,22 +525,29 @@
               <fieldset class="presets" id="presets">
                 <legend class="visually-hidden">Strategy</legend>
               </fieldset>
+              <p class="step-note small"><a href="/strategies">Browse strategies people made</a></p>
               <details class="tune" id="tune" hidden>
                 <summary><span class="tune-title">Adjust settings</span><span class="tune-mark" id="tune-mark" hidden>Edited</span></summary>
                 <div class="tune-fields" id="tune-fields"></div>
-                <button type="button" class="inline" id="tune-reset" hidden>Reset to the preset</button>
+                <button type="button" class="inline" id="tune-reset" hidden>Reset to default</button>
               </details>
+              <div class="publish" id="setup-publish" hidden></div>
               <dl class="facts" id="plan" aria-label="What will happen">
-                <dt>Market</dt><dd id="plan-market"></dd>
-                <dt>Checks</dt><dd id="plan-checks"></dd>
-                <dt>Stop distance</dt><dd id="plan-stop"></dd>
-                <dt>Worst loss per trade</dt><dd id="plan-loss"></dd>
-                <dt>Today&#39;s loss limit</dt><dd id="plan-limit"></dd>
-                <dt>Deposit limit</dt><dd id="plan-deposit"></dd>
-              </dl>
+                                <dt>How often it checks</dt><dd id="plan-checks"></dd>
+                <dt>Stop-loss distance</dt><dd id="plan-stop"></dd>
+                <dt>Max loss per trade</dt><dd id="plan-loss"></dd>
+                <dt>Daily loss limit</dt><dd id="plan-limit"></dd>
+                              </dl>
+              <details class="tech flow-fold" id="setup-flow">
+                <summary>How each check works</summary>
+                <p class="flow-note">Each step says who keeps it. Injective checks what you sign, our server runs code the AI cannot change, and the AI only picks among what the rules allow.</p>
+                <ol class="flow-list" id="setup-flow-list"></ol>
+              </details>
+              <div class="plan-backtest" id="setup-backtest"></div>
               <p class="step-note" id="agent-unavailable" hidden>The agent is not available on this server yet.</p>
-              <p class="step-note caution" id="start-caution">The agent trades right away and can open a position.</p>
+              <p class="step-note caution" id="start-caution">Once started, the agent can open a trade right away.</p>
               <p class="error" role="alert" data-error hidden></p>
+              <button type="button" id="start-withdraw" hidden></button>
               <div class="actions">
                 <button type="button" id="start-btn" class="primary" disabled>Start agent</button>
               </div>
@@ -319,15 +564,40 @@
         <button type="button" id="withdraw-open">Withdraw</button>
       </div>
       <div class="funds-form" id="withdraw-form" hidden>
-        <p class="step-note caution" id="withdraw-warning" hidden>A position is open. Its margin cannot be withdrawn until it closes.</p>
-        <label class="field" for="withdraw-amount"><span>Amount</span>
-          <input id="withdraw-amount" type="text" inputmode="decimal" autocomplete="off">
-        </label>
+        <p class="step-note caution" id="withdraw-warning" hidden>A trade is open. The money it uses can be withdrawn once it closes.</p>
+        <div class="field">
+          <label for="withdraw-amount">Amount</label>
+          <div class="field-suffix">
+            <input id="withdraw-amount" type="text" inputmode="decimal" autocomplete="off">
+            <button type="button" id="withdraw-max">Max</button>
+          </div>
+        </div>
         <p class="error" role="alert" data-error hidden></p>
-        <p class="step-note small" id="withdraw-note" hidden></p>
+        <p class="step-note small" id="withdraw-to"></p>
         <div class="actions">
-          <button type="button" id="withdraw-max">Max</button>
           <button type="button" id="withdraw-btn" class="primary">Sign withdrawal</button>
+          <button type="button" id="withdraw-cancel">Cancel</button>
+        </div>
+      </div>
+      <div class="withdraw-done" id="withdraw-done" role="status" hidden>
+        <p class="withdraw-done-title" id="withdraw-note"></p>
+        <p class="withdraw-done-text" id="withdraw-done-text"></p>
+      </div>
+    </section>
+
+    <!-- What protects the money, split by who keeps each promise: Injective itself, or our server. -->
+    <section class="manage guards" id="guards" hidden aria-labelledby="guards-title">
+      <div class="manage-head"><h2 id="guards-title">What protects your money</h2></div>
+      <div class="guards-cols">
+        <div class="guards-col">
+          <h3 class="guards-sub">Kept by Injective</h3>
+          <p class="guards-note">The trading access you signed. Our server cannot step outside it.</p>
+          <ul class="guards-list" id="guards-chain"></ul>
+        </div>
+        <div class="guards-col">
+          <h3 class="guards-sub">Kept by our server</h3>
+          <p class="guards-note">Rules the agent follows. Injective does not check these.</p>
+          <ul class="guards-list" id="guards-server"></ul>
         </div>
       </div>
     </section>
@@ -337,9 +607,11 @@
         <h2 id="manage-title">Access</h2>
         <button type="button" id="revoke-btn" class="danger" hidden>Revoke access</button>
       </div>
+      <p class="manage-desc">Stop agent pauses trading, and you can start again. Revoke access ends our right to trade for this wallet.</p>
       <p id="manage-state" hidden></p>
       <div class="agent-confirm" id="revoke-confirm" hidden>
-        <p>An open position stays open after you revoke.</p>
+        <p>Revoking stops the agent but does not close your open trade.</p>
+        <p class="step-note">The trade keeps its stop-loss on Injective, and your money stays in your account. One more signature then removes the access on Injective.</p>
         <div class="actions">
           <button type="button" id="revoke-yes" class="danger">Revoke anyway</button>
           <button type="button" id="revoke-no">Keep access</button>
@@ -347,10 +619,12 @@
       </div>
       <p class="error" role="alert" data-error hidden></p>
       <div id="revoke-followup" hidden>
-        <p class="once" id="revoke-once">The agent has stopped. One step is left: remove the grant on chain.</p>
+        <p class="once" id="revoke-once">One step left. Remove its trading access on Injective.</p>
         <p id="revoke-position" class="step-note" hidden></p>
+        <p class="revoke-trade" id="revoke-trade" hidden></p>
         <div class="agent-confirm" id="revoked-close-confirm" hidden>
-          <p>Close at market now?</p>
+          <p>Close now at the current price?</p>
+          <p class="close-ask" id="revoked-close-ask" hidden></p>
           <div class="actions">
             <button type="button" id="revoked-close-yes" class="danger">Close now</button>
             <button type="button" id="revoked-close-no">Keep open</button>
@@ -358,24 +632,61 @@
         </div>
         <div class="actions">
           <button type="button" id="revoked-close-btn" hidden>Close position</button>
-          <button type="button" id="revoke-chain-btn" class="primary">Remove the grant on chain</button>
+          <button type="button" id="revoke-chain-btn" class="primary">Remove trading access</button>
         </div>
         <p class="step-note small" id="revoke-chain-note" hidden></p>
       </div>
     </section>
+    </div>
   </div>
 </main>
-<button type="button" class="chat-launch" id="chat-launch" aria-controls="chat" aria-expanded="false" hidden><span class="chat-dot" aria-hidden="true"></span><span>Ask<span class="chat-launch-rest"> your agent</span></span></button>
+<button type="button" class="chat-launch" id="chat-launch" aria-controls="chat" aria-expanded="false" aria-label="Ask your agent" title="Ask your agent" hidden><img class="chat-face" id="chat-face" alt="" hidden><span class="chat-dot" id="chat-dot" aria-hidden="true"></span><span class="chat-word" id="chat-word">Ask</span><span class="chat-teaser" id="chat-teaser" aria-hidden="true" hidden><b id="chat-teaser-hello"></b> <span id="chat-teaser-text"></span></span></button>
 <aside class="chat" id="chat" aria-label="Chat with your agent" hidden>
   <header class="chat-head">
-    <div>
-      <h2>Your agent</h2>
-      <p class="chat-sub" id="chat-sub"></p>
+    <div class="agent-face" id="agent-face" hidden>
+      <button type="button" class="agent-face-frame" id="agent-face-big" aria-pressed="false" aria-label="Show the face bigger"><canvas class="agent-face-canvas" id="agent-face-canvas" width="1024" height="1024" aria-hidden="true"></canvas></button>
+      <div class="high-five-targets" id="high-five-targets" hidden>
+        <button type="button" class="high-five-hand" data-hand="near" aria-label="High-five the raised claw"></button>
+        <button type="button" class="high-five-hand" data-hand="far" aria-label="High-five the other claw"></button>
+        <button type="button" class="high-five-hand accessory-target" data-crown aria-label="Straighten the crown" hidden></button>
+      </div>
+      <div class="high-five-targets" id="companion-targets" hidden>
+        <button type="button" class="high-five-hand accessory-target" id="companion-target"></button>
+        <button type="button" class="high-five-hand accessory-target" id="companion-target-secondary" hidden></button>
+      </div>
     </div>
-    <button type="button" class="chat-close" id="chat-close" aria-label="Close chat"></button>
+    <div class="chat-title">
+      <div class="agent-name-row">
+        <h2 id="chat-name">Your agent</h2>
+        <button type="button" class="high-five-action" id="agent-high-five" aria-controls="high-five-targets" hidden>High five</button>
+        <button type="button" class="high-five-action" id="agent-character-play" aria-controls="companion-target" hidden></button>
+        <button type="button" class="high-five-action" id="agent-character-play-secondary" aria-controls="companion-target-secondary" hidden></button>
+      </div>
+      <p class="chat-sub" id="chat-sub"></p>
+      <p class="agent-doing" id="agent-doing" aria-live="polite" hidden><span class="agent-bars" aria-hidden="true"><i></i><i></i><i></i></span><span id="agent-doing-text"></span></p>
+    </div>
+    <div class="chat-tools">
+      <button type="button" class="chat-tool agent-voice" id="agent-voice" aria-pressed="false" hidden><span class="visually-hidden" id="agent-voice-text">Voice off</span></button>
+      <button type="button" class="chat-tool agent-more" id="agent-more" aria-expanded="false" aria-controls="voice-settings" aria-label="Character and voice" title="Character and voice" hidden></button>
+      <button type="button" class="chat-tool chat-close" id="chat-close" aria-label="Close chat"></button>
+    </div>
   </header>
+  <div class="voice-settings" id="voice-settings" hidden>
+    <div class="voice-field">
+      <span class="voice-label" id="agent-character-label">Character</span>
+      <div class="agent-picks" id="agent-character" role="radiogroup" aria-labelledby="agent-character-label"></div>
+    </div>
+    <div class="voice-field">
+      <span class="voice-label" id="agent-lang-label">Spoken language</span>
+      <div class="agent-langs" id="agent-lang" role="radiogroup" aria-labelledby="agent-lang-label"><button type="button" role="radio" data-lang="en" aria-checked="true">English</button><button type="button" role="radio" data-lang="ko" aria-checked="false" tabindex="-1">한국어</button></div>
+    </div>
+    <button type="button" class="agent-switch" id="agent-announce" aria-pressed="false">Announce new decisions and breaking news</button>
+    <p class="agent-face-note" id="agent-face-note" hidden></p>
+  </div>
   <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-label="Conversation" tabindex="0"></div>
   <div class="chat-chips" id="chat-chips">
+    <button type="button" class="ask-chip agent-tour" id="agent-tour" hidden>Play the tour</button>
+    <button type="button" class="ask-chip" id="agent-abilities">What can you do?</button>
     <button type="button" class="ask-chip" data-ask="How is it going so far?">How is it going?</button>
     <button type="button" class="ask-chip" data-ask="Why did you make the last decision?">Why the last decision?</button>
     <button type="button" class="ask-chip" data-ask="What are my settings?">What are my settings?</button>
@@ -384,15 +695,30 @@
   <form class="chat-form" id="chat-form">
     <label class="visually-hidden" for="chat-input">Message</label>
     <textarea id="chat-input" rows="1" maxlength="2000" enterkeyhint="send" placeholder="Message your agent"></textarea>
+    <button type="button" class="chat-mic" id="chat-mic" aria-pressed="false" title="Talk" hidden><span class="visually-hidden" id="chat-mic-text">Talk</span></button>
     <button type="submit" class="primary" id="chat-send">Send</button>
   </form>
-  <p class="chat-foot"><span class="chat-rule" id="chat-rule">Cannot trade or move funds</span><span id="chat-left"></span></p>
+  <p class="chat-foot"><span id="chat-left"></span></p>
 </aside>
 <footer class="foot">
   <section class="risk" aria-label="Risk">
-    <p>Trading perpetual futures can lose your whole deposit, and a stop can fill worse or fail in a fast market. No profit is promised. Not financial advice. <span id="testnet-note" hidden>On testnet, no real money is used.</span></p>
+    <p>Trading futures can lose your whole deposit. In a fast market, a stop-loss can fill at a worse price or not at all. Not financial advice. <span id="testnet-note" hidden>Test network, no real money.</span></p>
   </section>
+  <p class="foot-links"><a href="/stats">Public stats for every agent</a></p>
 </footer>
+<!-- What the dotted words mean. Each opens over the page from any place the word appears. -->
+<div class="def" id="def-stop" popover><p class="def-term">Stop-loss</p><p>A price where the trade closes by itself to limit the loss. It is placed on Injective with the trade, so it works even if our server is down.</p></div>
+<div class="def" id="def-source" popover><p class="def-term">Binance or Injective prices</p><p>Binance has the most trading, so its candles show the market most clearly. Injective is where your orders, stop-losses and take-profits work. On the test network its market is thin, so its candles can sit flat for hours.</p></div>
+<div class="def" id="def-hourly" popover><p class="def-term">Hourly move</p><p>How far BTC typically moves in an hour, measured over the last day. A stop-loss at 2× the hourly move sits about two typical hours away from the entry.</p></div>
+<div class="def" id="def-longer" popover><p class="def-term">Longer target</p><p>When the 4-hour trend agrees, the take-profit is set further away to let a strong move run. It is off when the target is already as far as it goes.</p></div>
+<div class="def" id="def-leverage" popover><p class="def-term">Leverage</p><p>The largest position compared with your balance. Up to 1× keeps a position no bigger than your balance; 2× allows twice that, so gains and losses come twice as fast.</p></div>
+<div class="def" id="def-drop" popover><p class="def-term">Worst drop</p><p>The largest fall of the account's value from its highest point during the test, with an open trade valued at each bar's close.</p></div>
+<div class="def" id="def-exit" popover><p class="def-term">Exit rule</p><p>The strategy's own reason to close a trade early, before the stop-loss or the take-profit is reached.</p></div>
+<div class="def" id="def-take" popover><p class="def-term">Take-profit</p><p>A price where the trade closes by itself to keep the gain.</p></div>
+<div class="def" id="def-winrate" popover><p class="def-term">Win rate</p><p>The share of closed trades that made money. A few big wins can beat many small losses, so read it with the result.</p></div>
+<div class="def" id="def-limit" popover><p class="def-term">Today&#39;s loss limit</p><p>The most the agent may lose in a day. Once it is reached, it opens no new trade until the next day.</p></div>
+<div class="def" id="def-funding" popover><p class="def-term">Funding fee</p><p>A small fee that buyers and sellers of futures pay each other at regular times, so the futures price stays near the market price. Positive means longs pay shorts.</p></div>
+<div class="def" id="def-fear" popover><p class="def-term">Fear and Greed</p><p>A 0 to 100 index of the crypto market&#39;s mood from alternative.me: low means fear, high means greed.</p></div>
 <script type="module" src="{{MAIN_JS}}"></script>
 </body>
 </html>

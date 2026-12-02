@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Optional
 
-from . import alerts, features as feat, limits, notify, sizing, tuning as tunings
+from . import alerts, features as feat, guidance, limits, notify, receipts, runs, sizing, tuning as tunings
 from .chain.base import (
     CODE_DUPLICATE_CID,
     urgent_requests,
@@ -98,6 +98,7 @@ class Intent:
     result_json: Optional[str]
     created_ms: int
     updated_ms: int
+    receipt: Optional[str] = None  # the hash of the receipt of the decision that asked for this entry
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Intent":
@@ -118,7 +119,17 @@ class Intent:
             result_json=row["result_json"],
             created_ms=row["created_ms"],
             updated_ms=row["updated_ms"],
+            receipt=row["receipt_hash"],
         )
+
+
+def _cid(intent: Optional[Intent], user_id: int, window_id: int, leg: str) -> str:
+    """The client order id of one order. Every order of a trade that a decision opened carries that
+    decision's receipt, so the chain's own record of the fill names the decision (`receipts.order_cid`).
+    An order with no such decision behind it keeps the id made from its wallet and window."""
+    if intent is not None and intent.receipt is not None:
+        return receipts.order_cid(intent.receipt, leg)
+    return make_cid(user_id, window_id, leg)
 
 
 @dataclass
@@ -582,30 +593,32 @@ class Service:
         )
 
     # ------------------------------------------------------------------ submit
-    async def submit(self, user: User, req: SubmitIn) -> SubmitOut:
+    async def submit(self, user: User, req: SubmitIn, *, receipt: Optional[str] = None) -> SubmitOut:
+        """`receipt` is the hash of the receipt of the decision behind this entry, when there is one:
+        the engine passes it, a caller of the agent API cannot."""
         window = window_of(self.ctx.clock())
         try:
-            out = await self._submit_inner(user, req)
+            out = await self._submit_inner(user, req, receipt)
         except ApiError as err:
             await self._log_decision(user.id, window, "submit", {"result": err.out.outcome.value, "code": err.out.code.value, "ticket": req.ticket})
             raise
         await self._log_decision(user.id, window, "submit", {"side": out.side, "result": out.outcome.value, "code": out.code.value if out.code else None, "ticket": req.ticket})
         return out
 
-    async def _submit_inner(self, user: User, req: SubmitIn) -> SubmitOut:
+    async def _submit_inner(self, user: User, req: SubmitIn, receipt: Optional[str]) -> SubmitOut:
         deadline = time.monotonic() + self.submit_budget_s
         lock = self.user_lock(user.id)
         if not await self._acquire(lock, deadline):
             raise ApiError(ErrorOut(outcome=Outcome.REJECTED, code=ErrorCode.INTERNAL), 503)
         try:
-            return await self._submit_locked(user, req, deadline)
+            return await self._submit_locked(user, req, deadline, receipt)
         finally:
             lock.release()
 
     def _ticket(self, ticket_id: str) -> Optional[sqlite3.Row]:
         return self.conn.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
 
-    async def _submit_locked(self, user: User, req: SubmitIn, deadline: float) -> SubmitOut:
+    async def _submit_locked(self, user: User, req: SubmitIn, deadline: float, receipt: Optional[str]) -> SubmitOut:
         ticket = self._ticket(req.ticket)
         if ticket is None or ticket["user_id"] != user.id:
             raise rejected(ErrorCode.TICKET_NOT_FOUND)
@@ -629,7 +642,7 @@ class Service:
             or (self._stale_decision(ticket, data) if data.snapshot and data.market else None)
         )
         error = None if rejection is None else self._limit_rejection(rejection, data.window_id, inputs.cooldown_until_window)
-        intent_id, error = await self._claim_ticket(user, ticket, quantity, error, data, now, inputs)
+        intent_id, error = await self._claim_ticket(user, ticket, quantity, error, data, now, inputs, receipt)
         if error is not None:
             raise error
         if intent_id is None:
@@ -644,7 +657,7 @@ class Service:
             side=side,
             quantity=quantity,
             worst_price=sizing.entry_worst_price(side, mark, risk.collar, data.market.price_tick),
-            cid=make_cid(user.id, ticket["window_id"], "entry"),
+            cid=_cid(self.intent(intent_id), user.id, ticket["window_id"], "entry"),
             reduce_only=False,
             margin=sizing.margin_needed(quantity * mark, risk.max_leverage),
         )
@@ -679,7 +692,8 @@ class Service:
         )
 
     async def _claim_ticket(
-        self, user: User, ticket: sqlite3.Row, quantity: Decimal, error: Optional[ApiError], data: Gathered, now: int, inputs: EntryInputs
+        self, user: User, ticket: sqlite3.Row, quantity: Decimal, error: Optional[ApiError], data: Gathered, now: int, inputs: EntryInputs,
+        receipt: Optional[str] = None,
     ) -> tuple[Optional[int], Optional[ApiError]]:
         """One BEGIN IMMEDIATE: burn the ticket and record the intent under UNIQUE(user, window).
         Status and the kill switch are read inside it, because `inputs` predates the chain reads."""
@@ -705,9 +719,9 @@ class Service:
                 else:
                     try:
                         cursor = conn.execute(
-                            "INSERT INTO intents (user_id, window_id, ticket_id, side, quantity, stop_price, take_profit_price, stage, equity_before, created_ms, updated_ms) "
-                            "VALUES (?,?,?,?,?,?,?,'entry_pending',?,?,?)",
-                            (user.id, window, ticket["id"], side, str(quantity), stop, tp, equity_before, now, now),
+                            "INSERT INTO intents (user_id, window_id, ticket_id, side, quantity, stop_price, take_profit_price, stage, equity_before, created_ms, updated_ms, receipt_hash) "
+                            "VALUES (?,?,?,?,?,?,?,'entry_pending',?,?,?,?)",
+                            (user.id, window, ticket["id"], side, str(quantity), stop, tp, equity_before, now, now, receipt),
                         )
                         intent_id = int(cursor.lastrowid)
                         # No position and no open intent got us here, so any pending close is stale
@@ -890,7 +904,7 @@ class Service:
             side=order_side,
             quantity=quantity,
             worst_price=sizing.stop_worst_price(order_side, intent.stop_price, self.ctx.settings.risk.stop_worst_pct, tick),
-            cid=make_cid(intent.user_id, intent.window_id, "stop"),
+            cid=_cid(intent, intent.user_id, intent.window_id, "stop"),
             reduce_only=True,
             trigger_price=intent.stop_price,
         )
@@ -998,18 +1012,21 @@ class Service:
         market = await self.chain.market()
         await self.tx.send(
             user_id=intent.user_id, intent_id=intent.id, purpose="flatten", granter=user.inj_address, subaccount_id=user.subaccount_id,
-            orders=[self._reduce_only_market(intent.user_id, intent.window_id, "flatten", account.position.side.opposite, account.position.quantity, account.mark_price, market.price_tick)],
+            orders=[self._reduce_only_market(intent, intent.user_id, intent.window_id, "flatten", account.position.side.opposite, account.position.quantity, account.mark_price, market.price_tick)],
             deadline=deadline,
         )
         return True
 
-    def _reduce_only_market(self, user_id: int, window_id: int, leg: str, side: Side, quantity: Decimal, mark: Decimal, tick: Decimal) -> OrderRequest:
+    def _reduce_only_market(
+        self, intent: Optional[Intent], user_id: int, window_id: int, leg: str, side: Side, quantity: Decimal, mark: Decimal, tick: Decimal
+    ) -> OrderRequest:
+        """`intent` is the trade this order closes, when it is one the service opened."""
         return OrderRequest(
             kind=OrderKind.MARKET,
             side=side,
             quantity=quantity,
             worst_price=sizing.close_worst_price(side, mark, self.ctx.settings.risk.close_worst_pct, tick),
-            cid=make_cid(user_id, window_id, leg),
+            cid=_cid(intent, user_id, window_id, leg),
             reduce_only=True,
         )
 
@@ -1035,7 +1052,7 @@ class Service:
                     side=order_side,
                     quantity=account.position.quantity,
                     worst_price=sizing.stop_worst_price(order_side, tp, self.ctx.settings.risk.stop_worst_pct, market.price_tick),
-                    cid=make_cid(intent.user_id, intent.window_id, "take"),
+                    cid=_cid(intent, intent.user_id, intent.window_id, "take"),
                     reduce_only=True,
                     trigger_price=tp,
                 )
@@ -1133,10 +1150,7 @@ class Service:
             with transaction(self.conn) as conn:
                 if conn.execute("UPDATE users SET status='paused' WHERE id=? AND status='active'", (user_id,)).rowcount == 0:
                     return False
-                conn.execute(
-                    "UPDATE strategy_runs SET status='stopped', stop_reason=?, end_equity=?, stopped_ms=? WHERE user_id=? AND status='active'",
-                    (reason, None if equity is None else str(equity), now, user_id),
-                )
+                runs.stop(conn, user_id, reason, now, equity)
         await self._push(user_id, f"agent_paused_{reason}", text, f"auto_pause:{reason}:{user_id}:{now}")
         return True
 
@@ -1154,6 +1168,7 @@ class Service:
     async def _push_opened(self, intent: Intent) -> None:
         text = f"Opened {self._position_label(intent)} at {_plain(intent.entry_price)}. Stop at {_plain(intent.stop_price)}."
         await self._push(intent.user_id, "position_opened", text, f"opened:{intent.id}")
+        await self._tell_opened(intent)
 
     async def _push_finished(self, intent: Intent, reason: str, stage: str, pnl_usd: Optional[str]) -> None:
         pnl = "P&L could not be read." if pnl_usd is None else f"P&L: {_signed_usd(Decimal(pnl_usd))}."
@@ -1167,6 +1182,37 @@ class Service:
         else:
             kind, text = "position_closed", f"Your {label} was closed. {pnl}"
         await self._push(intent.user_id, kind, text, f"closed:{intent.id}")
+        await self._tell_finished(intent, kind, pnl_usd)
+
+    # The same news in the dashboard's chat, as the agent's own words (HALO_CHAT_ACTS only). What the
+    # owner's chat asked for is not said again: the chat's answer already said it.
+    async def _tell_opened(self, intent: Intent) -> None:
+        ctx = self.ctx
+        if not ctx.settings.chat_acts or guidance.asked_in_chat(ctx, intent.user_id, opening=True):
+            return
+        side = intent.side.value
+        text = f"I opened a {side} at {_plain(intent.entry_price)}, with my stop at {_plain(intent.stop_price)}."
+        if intent.take_profit_price is not None:
+            text += f" My target is {_plain(intent.take_profit_price)}."
+        why = notify._stated_reason(ctx.db, intent.user_id, "position_opened", ctx.clock())
+        await guidance.tell(ctx, intent.user_id, f"{text} {why}" if why else text)
+
+    async def _tell_finished(self, intent: Intent, kind: str, pnl_usd: Optional[str]) -> None:
+        ctx = self.ctx
+        if not ctx.settings.chat_acts or (kind == "position_closed" and guidance.asked_in_chat(ctx, intent.user_id, opening=False)):
+            return
+        side = intent.side.value
+        result = "I couldn't read the result yet." if pnl_usd is None else f"Result: {_signed_usd(Decimal(pnl_usd))}."
+        if kind == "position_flattened":
+            text = f"I couldn't place a stop on my {side}, so I closed it at market. {result}"
+        elif kind == "stop_hit":
+            text = f"My {side} hit its stop-loss. {result}"
+        elif kind == "take_profit_hit":
+            text = f"My {side} reached its target. {result}"
+        else:
+            why = notify._stated_reason(ctx.db, intent.user_id, "position_closed", ctx.clock())
+            text = f"I closed my {side}. {result}" + (f" {why}" if why else "")
+        await guidance.tell(ctx, intent.user_id, text)
 
     # ------------------------------------------------------------------ close
     def _close_key(self, user_id: int) -> str:
@@ -1309,7 +1355,7 @@ class Service:
                 return "failed", side, quantity, entry
             if time.monotonic() >= deadline:
                 return "pending", side, quantity, entry
-            order = self._reduce_only_market(user.id, window_of(self.ctx.clock()), "close", position.side.opposite, position.quantity, account.mark_price, market.price_tick)
+            order = self._reduce_only_market(intent, user.id, window_of(self.ctx.clock()), "close", position.side.opposite, position.quantity, account.mark_price, market.price_tick)
             try:
                 tx = await self.tx.send(
                     user_id=user.id, intent_id=intent.id if intent else None, purpose="close",
@@ -1352,7 +1398,7 @@ class Service:
         market = await self.chain.market()
         await self.tx.send(
             user_id=user.id, intent_id=None, purpose="flatten", granter=user.inj_address, subaccount_id=user.subaccount_id,
-            orders=[self._reduce_only_market(user.id, window_of(self.ctx.clock()), "flatten", position.side.opposite, position.quantity, account.mark_price, market.price_tick)],
+            orders=[self._reduce_only_market(None, user.id, window_of(self.ctx.clock()), "flatten", position.side.opposite, position.quantity, account.mark_price, market.price_tick)],
             deadline=deadline,
         )
 
@@ -1365,9 +1411,9 @@ def _leg_kind(order: RestingOrder, intent: Optional[Intent]) -> OrderKind:
     """The kind by the cid we gave the order. The chain reports no type, and inferring one from
     the mark flips once the mark passes the trigger."""
     if intent is not None:
-        if order.cid == make_cid(intent.user_id, intent.window_id, "stop"):
+        if order.cid == _cid(intent, intent.user_id, intent.window_id, "stop"):
             return OrderKind.STOP
-        if order.cid == make_cid(intent.user_id, intent.window_id, "take"):
+        if order.cid == _cid(intent, intent.user_id, intent.window_id, "take"):
             return OrderKind.TAKE
     return order.kind
 

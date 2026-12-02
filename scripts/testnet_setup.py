@@ -9,9 +9,17 @@ the trader wallet can run the cases but cannot be onboarded through the service:
 for that.
 
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/app" <image> \
-        python scripts/testnet_setup.py [--market-ticker "BTC/USDC PERP"]
+        python scripts/testnet_setup.py [--market-ticker "BTC/USDC PERP"] [--small] [--check | --share-inj]
 
-Exit status: 0 ready, 2 waiting for funds.
+--small      asks for what one faucet request gives (see SMALL_MIN_QUOTE) and deposits that much. It
+             is enough for `testnet_cases.py --small`, one v1 round trip at the smallest order size.
+--check      reads and reports: balances, what is still missing, the grants. It sends nothing.
+--share-inj  for when the INJ faucet served one wallet and refused the others: the wallet holding
+             the most INJ sends an equal share to each wallet short of it, in one transaction, and
+             the script stops there. No grant, no deposit.
+
+Exit status: 0 ready (with --check: funded, with --share-inj: shared or nothing to share),
+2 waiting for funds.
 """
 from __future__ import annotations
 
@@ -22,7 +30,7 @@ import os
 import stat
 import sys
 import time
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +46,7 @@ from halo_trade.chain.grants import (
     fetch_grant_records,
     verify_records,
 )
-from halo_trade.chain.injective import TESTNET_CHAIN_ID, InjectiveChain, from_chain
+from halo_trade.chain.injective import TESTNET_CHAIN_ID, InjectiveChain, deposit_from_chain
 
 ROOT = Path(__file__).resolve().parent.parent
 WALLET_FILE = ROOT / "data" / "testnet_wallets.json"
@@ -49,9 +57,20 @@ COLLAR = Decimal("0.003")
 
 MIN_INJ = {"grantee": Decimal("0.5"), "trader": Decimal("0.5"), "maker": Decimal("0.5")}
 MIN_QUOTE = {"trader": Decimal("50"), "maker": Decimal("300")}
+# The small run. A faucet request of test USDC is 20 for each address, so the floor sits under
+# that. One v1 round trip at the smallest size ties up about 4 on the trader and under 12 on the
+# maker at a BTC price of 75,000, and a transaction costs under 0.0003 INJ.
+SMALL_MIN_INJ = {"grantee": Decimal("0.01"), "trader": Decimal("0.01"), "maker": Decimal("0.01")}
+SMALL_MIN_QUOTE = {"trader": Decimal("18"), "maker": Decimal("18")}
 INJ_DECIMALS = 18
+# Used on testnet on 2026-11-10: three grants in one transaction 184,040, a deposit of the erc20
+# quote token 304,457 and 319,798.
 GAS_GRANT_TX = 400_000
-GAS_DEPOSIT_TX = 350_000
+GAS_DEPOSIT_TX = 500_000
+GAS_SHARE_TX = 400_000
+# Stays with the wallet that shares its INJ, on top of its own share, for the fee of the transfer.
+SHARE_RESERVE = Decimal("0.01")
+SHARE_STEP = Decimal("0.0001")
 
 # Test-only and testnet-only. Cases b, c and d rest limit orders through the grant; the service
 # never does, so this is deliberately not in grants.REQUIRED_GRANTS. The maker wallet signs its
@@ -135,27 +154,117 @@ async def bank_balance(chain: InjectiveChain, address: str, denom: str) -> int:
     return int((response.get("balance") or {}).get("amount") or 0)
 
 
-async def subaccount_total(chain: InjectiveChain, hex_key: str, quote_denom: str) -> Decimal:
+async def subaccount_total(chain: InjectiveChain, hex_key: str, quote_denom: str, quote_decimals: int) -> Decimal:
+    """Quote held in the subaccount, in whole tokens."""
     response = await chain._rpc(
         chain._ensure_client().fetch_subaccount_deposit(subaccount_id=subaccount_of(hex_key), denom=quote_denom)
     )
-    return from_chain((response.get("deposits") or {}).get("totalBalance"))
+    return deposit_from_chain((response.get("deposits") or {}).get("totalBalance"), quote_decimals)
 
 
-async def funding_shortfalls(chain: InjectiveChain, keys: dict[str, str], quote_denom: str, quote_decimals: int) -> list[str]:
+def minimums(small: bool = False) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+    """(INJ, quote) each role must hold, for the full run or the small one."""
+    return (SMALL_MIN_INJ, SMALL_MIN_QUOTE) if small else (MIN_INJ, MIN_QUOTE)
+
+
+async def wallet_balances(
+    chain: InjectiveChain, keys: dict[str, str], quote_denom: str, quote_decimals: int
+) -> dict[str, dict[str, Decimal]]:
+    """What each wallet holds: INJ, and for the trading roles quote in the wallet and in the subaccount."""
+    held: dict[str, dict[str, Decimal]] = {}
+    for role, hex_key in keys.items():
+        address = address_of(hex_key)
+        held[role] = {"inj": Decimal(await bank_balance(chain, address, "inj")) / Decimal(10) ** INJ_DECIMALS}
+        if role in MIN_QUOTE:
+            held[role]["wallet"] = Decimal(await bank_balance(chain, address, quote_denom)) / Decimal(10) ** quote_decimals
+            held[role]["subaccount"] = await subaccount_total(chain, hex_key, quote_denom, quote_decimals)
+    return held
+
+
+def shortfall_lines(
+    held: dict[str, dict[str, Decimal]], keys: dict[str, str], quote_denom: str, small: bool = False
+) -> list[str]:
     """Quote already deposited counts, so this still passes after setup has moved it."""
+    min_inj, min_quote = minimums(small)
     lines = []
     for role, hex_key in keys.items():
         address = address_of(hex_key)
-        inj = Decimal(await bank_balance(chain, address, "inj")) / Decimal(10) ** INJ_DECIMALS
-        if inj < MIN_INJ[role]:
-            lines.append(f"{role:8s} {address}  needs {MIN_INJ[role]} INJ (has {inj})")
-        if role in MIN_QUOTE:
-            quote = Decimal(await bank_balance(chain, address, quote_denom)) / Decimal(10) ** quote_decimals
-            quote += await subaccount_total(chain, hex_key, quote_denom)
-            if quote < MIN_QUOTE[role]:
-                lines.append(f"{role:8s} {address}  needs {MIN_QUOTE[role]} of {quote_denom} (has {quote})")
+        if held[role]["inj"] < min_inj[role]:
+            lines.append(f"{role:8s} {address}  needs {min_inj[role]} INJ (has {held[role]['inj']})")
+        if role in min_quote:
+            quote = held[role]["wallet"] + held[role]["subaccount"]
+            if quote < min_quote[role]:
+                lines.append(f"{role:8s} {address}  needs {min_quote[role]} of {quote_denom} (has {quote})")
     return lines
+
+
+async def funding_shortfalls(
+    chain: InjectiveChain, keys: dict[str, str], quote_denom: str, quote_decimals: int, small: bool = False
+) -> list[str]:
+    return shortfall_lines(await wallet_balances(chain, keys, quote_denom, quote_decimals), keys, quote_denom, small)
+
+
+def inj_short(held: dict[str, dict[str, Decimal]], small: bool = False) -> list[str]:
+    """The roles holding less INJ than the run needs."""
+    min_inj, _ = minimums(small)
+    return [role for role in held if held[role]["inj"] < min_inj[role]]
+
+
+def inj_share(held: dict[str, dict[str, Decimal]], small: bool = False) -> tuple[str, Decimal]:
+    """(the wallet that gives, INJ for each short wallet). The amount is 0 when it cannot cover them.
+
+    The giver keeps one share and the reserve, so everyone ends at or above the floor of the run.
+    """
+    min_inj, _ = minimums(small)
+    short = inj_short(held, small)
+    giver = max(held, key=lambda role: held[role]["inj"])
+    each = ((held[giver]["inj"] - SHARE_RESERVE) / (len(short) + 1)).quantize(SHARE_STEP, rounding=ROUND_FLOOR)
+    covered = giver not in short and all(each >= min_inj[role] for role in (giver, *short))
+    return giver, each if covered else Decimal(0)
+
+
+async def send_inj(chain: InjectiveChain, keys: dict[str, str], giver: str, receivers: list[str], each: Decimal) -> TxResult:
+    """One transaction from the giver, one bank send for each receiver."""
+    messages = [
+        chain._composer.msg_send(
+            from_address=address_of(keys[giver]),
+            to_address=address_of(keys[role]),
+            amount=int(each * Decimal(10) ** INJ_DECIMALS),
+            denom="inj",
+        )
+        for role in receivers
+    ]
+    tx = await chain.sign_wallet_tx(private_key(keys[giver]), messages, GAS_SHARE_TX)
+    return await send_and_wait(chain, tx)
+
+
+def share_line(held: dict[str, dict[str, Decimal]], small: bool) -> str | None:
+    """What --share-inj would do, or None when every wallet has its INJ."""
+    short = inj_short(held, small)
+    if not short:
+        return None
+    giver, each = inj_share(held, small)
+    if each == 0:
+        return f"share INJ: no wallet holds enough to cover {', '.join(short)}"
+    return f"share INJ: --share-inj would send {each} INJ from {giver} to each of {', '.join(short)}"
+
+
+async def share(chain: InjectiveChain, keys: dict[str, str], held: dict[str, dict[str, Decimal]], small: bool) -> int:
+    """--share-inj: spread one wallet's INJ over the wallets short of it, and nothing else."""
+    short = inj_short(held, small)
+    if not short:
+        print("share INJ: every wallet already has its INJ, nothing was sent")
+        return 0
+    giver, each = inj_share(held, small)
+    if each == 0:
+        print(f"share INJ: no wallet holds enough to cover {', '.join(short)}, nothing was sent")
+        return 2
+    result = await send_inj(chain, keys, giver, short, each)
+    print(f"share INJ: {giver} sent {each} INJ to each of {', '.join(short)}: {result.status.value} code={result.code}")
+    if result.status is not TxStatus.OK:
+        print(f"  {result.raw_log[:200]}")
+        return 1
+    return 0
 
 
 def grant_messages(keys: dict[str, str], market_id: str, expires_unix_s: int) -> list[Any]:
@@ -207,7 +316,42 @@ async def deposit(chain: InjectiveChain, hex_key: str, quote_denom: str, quote_d
     return await send_and_wait(chain, tx)
 
 
-async def run(ticker: str) -> int:
+async def report(
+    chain: InjectiveChain,
+    keys: dict[str, str],
+    market_id: str,
+    held: dict[str, dict[str, Decimal]],
+    shortfalls: list[str],
+    small: bool,
+) -> int:
+    """--check: print where the wallets stand. Reads only, so it is safe at any time."""
+    min_inj, min_quote = minimums(small)
+    print("balances:")
+    for role, amounts in held.items():
+        quote = f"  quote in wallet {amounts['wallet']}  in subaccount {amounts['subaccount']}" if "wallet" in amounts else ""
+        print(f"  {role:8s} INJ {amounts['inj']}{quote}")
+    needs = ", ".join(f"{role} {min_inj[role]} INJ" + (f" and {min_quote[role]} quote" if role in min_quote else "") for role in keys)
+    print(f"{'small' if small else 'full'} run needs: {needs}")
+    if shortfalls:
+        print("waiting for funds:")
+        for line in shortfalls:
+            print(f"  {line}")
+        if hint := share_line(held, small):
+            print(hint)
+    else:
+        print("funded")
+
+    problems = await grant_problems(chain, keys, market_id)
+    print("grants: in place" if not problems else f"grants: not issued yet, setup would issue them (missing {len(problems)})")
+    for role in min_quote:
+        missing = min_quote[role] - held[role]["subaccount"]
+        print(f"deposit {role}: " + (f"setup would deposit {missing}" if missing > 0 else f"already {held[role]['subaccount']}"))
+    print("check only: nothing was sent")
+    return 2 if shortfalls else 0
+
+
+async def run(ticker: str, small: bool = False, check: bool = False, share_inj: bool = False) -> int:
+    _, min_quote = minimums(small)
     keys = load_or_create_wallets()
     print("wallets (addresses only):")
     for role, hex_key in keys.items():
@@ -219,11 +363,18 @@ async def run(ticker: str) -> int:
         info = await chain.market()
         print(f"market: {info.ticker} {info.market_id} quote {info.quote_denom}")
 
-        shortfalls = await funding_shortfalls(chain, keys, info.quote_denom, chain._quote_decimals)
+        held = await wallet_balances(chain, keys, info.quote_denom, chain._quote_decimals)
+        shortfalls = shortfall_lines(held, keys, info.quote_denom, small)
+        if check:
+            return await report(chain, keys, info.market_id, held, shortfalls, small)
+        if share_inj:
+            return await share(chain, keys, held, small)
         if shortfalls:
             print("waiting for funds:")
             for line in shortfalls:
                 print(f"  {line}")
+            if hint := share_line(held, small):
+                print(hint)
             return 2
 
         problems = await grant_problems(chain, keys, info.market_id)
@@ -240,11 +391,11 @@ async def run(ticker: str) -> int:
                 return 1
 
         for role in ("trader", "maker"):
-            already = await subaccount_total(chain, keys[role], info.quote_denom)
-            if already >= MIN_QUOTE[role]:
+            already = await subaccount_total(chain, keys[role], info.quote_denom, chain._quote_decimals)
+            if already >= min_quote[role]:
                 print(f"deposit {role}: already {already}")
                 continue
-            result = await deposit(chain, keys[role], info.quote_denom, chain._quote_decimals, MIN_QUOTE[role] - already)
+            result = await deposit(chain, keys[role], info.quote_denom, chain._quote_decimals, min_quote[role] - already)
             print(f"deposit {role}: {result.status.value} code={result.code}")
             if result.status is not TxStatus.OK:
                 return 1
@@ -255,10 +406,14 @@ async def run(ticker: str) -> int:
 
 def main() -> None:
     require_testnet()
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--market-ticker", default=DEFAULT_TICKER)
+    parser.add_argument("--small", action="store_true", help="the minimums of one faucet request, for testnet_cases.py --small")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="report balances, shortfalls and grants; send nothing")
+    mode.add_argument("--share-inj", action="store_true", help="send INJ from the best funded wallet to the ones short of it, then stop")
     args = parser.parse_args()
-    sys.exit(asyncio.run(run(args.market_ticker)))
+    sys.exit(asyncio.run(run(args.market_ticker, small=args.small, check=args.check, share_inj=args.share_inj)))
 
 
 if __name__ == "__main__":

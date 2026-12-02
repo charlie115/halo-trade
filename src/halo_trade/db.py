@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import sqlite3
 
+from . import receipts
+
 # `user_id` is NOT NULL and has no foreign key: a service-level lane books under `llm.SERVICE_USER_ID`.
 _LLM_USAGE = """CREATE TABLE IF NOT EXISTS llm_usage (
   day_id INTEGER NOT NULL,
   user_id INTEGER NOT NULL,
-  lane TEXT NOT NULL CHECK (lane IN ('decision','chat','research','reflect','analyst')),
+  lane TEXT NOT NULL CHECK (lane IN ('decision','chat','research','reflect','analyst','studio')),
   calls INTEGER NOT NULL DEFAULT 0,
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -38,6 +40,13 @@ CREATE TABLE IF NOT EXISTS onboard_challenges (
 CREATE TABLE IF NOT EXISTS onboard_sessions (
   inj_address TEXT PRIMARY KEY,
   session_hash TEXT NOT NULL,
+  expires_ms INTEGER NOT NULL
+);
+-- The backtest lab's operators, signed in with a wallet on HALO_LAB_OPERATORS. Apart from
+-- onboard_sessions: a lab session can do nothing for a wallet's agent, and none of those can open the lab.
+CREATE TABLE IF NOT EXISTS lab_sessions (
+  session_hash TEXT PRIMARY KEY,
+  eth_address TEXT NOT NULL,
   expires_ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS observations (
@@ -178,6 +187,36 @@ CREATE TABLE IF NOT EXISTS strategy_runs (
   tuning TEXT  -- the settings this run started with
 );
 CREATE UNIQUE INDEX IF NOT EXISTS strategy_runs_one_active ON strategy_runs(user_id) WHERE status='active';
+-- Strategies anyone can read and apply (strategy_pages.py). The id is of the preset and its rule
+-- settings, so the same settings are one strategy whoever sends them, and the first to publish is its author.
+CREATE TABLE IF NOT EXISTS shared_strategies (
+  id TEXT PRIMARY KEY,
+  preset TEXT NOT NULL,
+  rules TEXT NOT NULL,  -- the rule settings as published (tuning.py without the limits), canonical JSON
+  name TEXT NOT NULL,  -- the author's words, shown as plain text and never to a model
+  description TEXT NOT NULL DEFAULT '',
+  author_eth TEXT NOT NULL,  -- 0x address, lowercase
+  parent_id TEXT,  -- the strategy it was made from; NULL when made from a preset
+  published_ms INTEGER NOT NULL,
+  retired_ms INTEGER,  -- its author took it down: the page and its record stay, it is not offered to apply
+  hidden_ms INTEGER  -- the operator took it down (scripts/ops.py): gone from every list and page
+);
+CREATE INDEX IF NOT EXISTS shared_strategies_author ON shared_strategies(author_eth);
+CREATE INDEX IF NOT EXISTS shared_strategies_parent ON shared_strategies(parent_id);
+-- Making a strategy by talking (studio.py): each wallet's messages a day, and what people asked for
+-- that the menus cannot do, so the next parts to build are chosen from it. No wallet is kept with a request.
+CREATE TABLE IF NOT EXISTS studio_usage (
+  day_id INTEGER NOT NULL,
+  eth_address TEXT NOT NULL,
+  messages INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day_id, eth_address)
+);
+CREATE TABLE IF NOT EXISTS studio_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  request TEXT NOT NULL,
+  preset TEXT NOT NULL,
+  created_ms INTEGER NOT NULL
+);
 -- The hosted agent's journal. `reason` is LLM text: the owner and the chat lane see it, the decision lane never does.
 CREATE TABLE IF NOT EXISTS agent_decisions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -279,6 +318,20 @@ CREATE TABLE IF NOT EXISTS chat_turns (
   created_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_turns_user ON chat_turns(user_id, id DESC);
+-- What the agent did, in its own words, for the dashboard's chat when HALO_CHAT_ACTS is on. Written by
+-- the server from the trade's numbers, never by a model.
+CREATE TABLE IF NOT EXISTS chat_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  content TEXT NOT NULL,
+  created_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_events_user ON chat_events(user_id, id DESC);
+-- The agent's speech: characters sent to the voice service per UTC day (and, as 'hear:<day>', spoken questions), so the daily caps hold across restarts.
+CREATE TABLE IF NOT EXISTS voice_usage (
+  day TEXT PRIMARY KEY,  -- YYYY-MM-DD, UTC
+  chars INTEGER NOT NULL DEFAULT 0
+);
 """.replace("{llm_usage}", _LLM_USAGE)
 
 # Columns added after a table first shipped, for databases created before them.
@@ -295,13 +348,18 @@ _ADDED_COLUMNS = (
     ("strategies", "last_wake_ms", "INTEGER"),
     ("strategies", "tuning", "TEXT"),
     ("strategy_runs", "tuning", "TEXT"),
+    ("txs", "memo", "TEXT"),  # the receipt hash it carried (`receipts.MEMO_PREFIX`), if any
+    ("txs", "receipt_seq", "INTEGER"),  # the receipt that memo named: it and all before it are sealed once the tx lands
+    ("strategy_runs", "fingerprint", "TEXT"),  # of the manifest the run started under (manifest.py); NULL on a run from before it
+    ("users", "record_public_ms", "INTEGER"),  # when the owner let anyone read this wallet's record (public_record.py); NULL is private
+    ("intents", "receipt_hash", "TEXT"),  # the receipt of the decision that asked for this entry; its orders carry it (receipts.order_cid)
 )
 
 
 def _widen_llm_lanes(conn: sqlite3.Connection) -> None:
     """SQLite cannot change a CHECK, so a table from before these lanes is rebuilt with its rows."""
     table = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='llm_usage'").fetchone()
-    if "'analyst'" in table["sql"]:
+    if "'studio'" in table["sql"]:
         return
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -322,6 +380,8 @@ def connect(path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=FULL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
+    conn.executescript(receipts.SCHEMA)
+    receipts.migrate(conn)
     _widen_llm_lanes(conn)
     for table, column, kind in _ADDED_COLUMNS:
         if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:

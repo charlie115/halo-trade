@@ -1,4 +1,13 @@
 import { bindThemeToggle } from "./theme-toggle.js";
+import { anchorDefinitions } from "./popover.js";
+
+// A sum in USDC as the dashboard sets it: the number, its unit small beside it, never split.
+function figure(id, amount) {
+  const unit = document.createElement("span");
+  unit.className = "figure-unit";
+  unit.textContent = " USDC";
+  document.getElementById(id).replaceChildren(amount, unit);
+}
 
 function usd(value) {
   const number = Number(value);
@@ -6,8 +15,42 @@ function usd(value) {
   return number.toLocaleString("en-US", { maximumFractionDigits: 0 });
 }
 
+// "19 Nov, 02:16" in UTC, the way the rest of the site writes a time.
 function time(ms) {
-  return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+  const at = new Date(ms);
+  const day = at.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  return `${day}, ${at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })}`;
+}
+
+// A fill's time in the reader's own clock: today's as a time, older ones with the day.
+function when(ms) {
+  const at = new Date(ms);
+  const clock = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  return at.toDateString() === new Date().toDateString() ? clock : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${clock}`;
+}
+
+const short = (hash) => (hash.length > 14 ? `${hash.slice(0, 6)}\u2026${hash.slice(-6)}` : hash);
+
+function fillRow(fill) {
+  const li = document.createElement("li");
+  li.className = "fill";
+  const at = document.createElement("time");
+  at.textContent = Number.isFinite(fill.at_ms) ? when(fill.at_ms) : "";
+  if (Number.isFinite(fill.at_ms)) at.dateTime = new Date(fill.at_ms).toISOString();
+  const kind = document.createElement("span");
+  kind.className = "fill-kind";
+  kind.dataset.kind = fill.kind === "close" ? "close" : "open";
+  kind.textContent = fill.kind === "close" ? "Closed a trade" : "Opened a trade";
+  const a = document.createElement("a");
+  a.href = fill.explorer_url;
+  a.rel = "noopener noreferrer";
+  a.target = "_blank";
+  a.className = "fill-hash";
+  a.textContent = `${short(fill.tx_hash)} \u2197`;
+  a.title = fill.tx_hash;
+  a.setAttribute("aria-label", `Transaction ${fill.tx_hash} on the explorer`);
+  li.append(at, kind, a);
+  return li;
 }
 
 async function load() {
@@ -18,28 +61,24 @@ async function load() {
     if (!response.ok) throw new Error(String(response.status));
     const stats = await response.json();
     document.getElementById("s-funded").textContent = String(stats.funded_wallets);
-    document.getElementById("s-deposits").textContent = `${usd(stats.total_deposits_usd)} USDC`;
-    document.getElementById("s-volume").textContent = `$${usd(stats.volume_usd)}`;
-    document.getElementById("s-volume24").textContent = `$${usd(stats.volume_24h_usd)}`;
+    figure("s-deposits", usd(stats.total_deposits_usd));
+    figure("s-volume", usd(stats.volume_usd));
+    figure("s-volume24", usd(stats.volume_24h_usd));
     document.getElementById("s-trades").textContent = String(stats.trades);
     document.getElementById("s-open").textContent = String(stats.positions_open);
     document.getElementById("s-stop").textContent =
       stats.stop_coverage_pct === null ? "No open positions" : `${Number(stats.stop_coverage_pct).toFixed(0)}%`;
-    asof.textContent = `Updated ${time(stats.as_of_ms)} UTC`;
+    document.getElementById("s-sealed").textContent = Number.isFinite(stats.decisions_sealed) ? Number(stats.decisions_sealed).toLocaleString("en-US") : "–";
+    asof.textContent = `Updated ${time(stats.as_of_ms)} UTC. Refreshed every 30 seconds.`;
+    // The same network mark as the main page: on a test network, no real money is used.
+    const net = document.getElementById("network-note");
+    const testnet = stats.network !== "mainnet";
+    net.textContent = testnet ? "Test network" : "Injective";
+    net.dataset.net = testnet ? "testnet" : "mainnet";
+    net.hidden = false;
 
     const list = document.getElementById("fills-list");
-    list.replaceChildren(
-      ...stats.last_fills.map((fill) => {
-        const li = document.createElement("li");
-        const a = document.createElement("a");
-        a.href = fill.explorer_url;
-        a.rel = "noopener noreferrer";
-        a.target = "_blank";
-        a.textContent = fill.tx_hash;
-        li.append(a);
-        return li;
-      }),
-    );
+    list.replaceChildren(...stats.last_fills.map(fillRow));
     document.getElementById("fills-empty").hidden = stats.last_fills.length !== 0;
     errorEl.hidden = true;
   } catch {
@@ -50,5 +89,6 @@ async function load() {
 }
 
 bindThemeToggle();
+anchorDefinitions();
 load();
 setInterval(load, 30000);

@@ -14,18 +14,24 @@ import grpc
 import pytest
 from google.protobuf import any_pb2, timestamp_pb2
 from pyinjective.proto.cosmos.authz.v1beta1 import authz_pb2, tx_pb2 as authz_tx_pb2
+from pyinjective.proto.cosmos.bank.v1beta1 import tx_pb2 as bank_tx_pb2
 from pyinjective.proto.cosmos.tx.v1beta1 import tx_pb2 as cosmos_tx_pb2
 from pyinjective.proto.injective.exchange.v2 import order_pb2, tx_pb2 as exchange_tx_pb2
 from pyinjective.wallet import PrivateKey
 
 from halo_trade.chain import grants
 from halo_trade.chain.base import (
+    Account,
     ChainUnavailable,
+    MarketInfo,
+    MarketSnapshot,
     OrderKind,
     OrderRequest,
+    Position,
     RestingOrder,
     Side,
     SignedTx,
+    TxResult,
     TxStatus,
 )
 from halo_trade.chain.factory import make_chain
@@ -33,6 +39,7 @@ from halo_trade.chain.injective import (
     CANCEL_CONDITIONAL_MARKET_MASK,
     EXPIRY_MARGIN_BLOCKS,
     GAS_ANTE,
+    GAS_LIMIT_ORDER,
     GAS_MARKET_ORDER,
     GAS_MSG_EXEC,
     GranteeAccountNotFound,
@@ -62,6 +69,11 @@ TIMEOUT_BLOCKS = 40
 
 def chain_value(value: str) -> str:
     return str(int(Decimal(value) * E18))
+
+
+def deposit_value(value: str) -> str:
+    """A deposit as the chain reports it: the token's smallest unit (six decimals here) times 1e18."""
+    return str(int(Decimal(value) * 10**6 * E18))
 
 
 NOW_BLOCK_MS = 1_794_152_000_000
@@ -165,7 +177,7 @@ class FakeClient:
         self.tx_api = FakeTxApi(self)
         self.stubAuthz = FakeGrantsStub()
         self.position_state = None
-        self.deposits = {"availableBalance": chain_value("80"), "totalBalance": chain_value("100")}
+        self.deposits = {"availableBalance": deposit_value("80"), "totalBalance": deposit_value("100")}
         self.conditional_orders = []
         self.inj_amount = str(10**18)
         self.response_heights = {}
@@ -359,6 +371,17 @@ async def test_every_order_is_in_one_msgexec_signed_by_the_grantee():
         assert message.order.market_id == MARKET_ID
 
 
+async def test_the_receipt_memo_is_signed_into_the_transaction():
+    memo = "halo:r1:" + "ab" * 32
+    with_memo = await make().build_and_sign(GRANTER, SUBACCOUNT, [market_order()], memo=memo)
+    body, _, _ = decode(with_memo)
+    assert body.memo == memo and with_memo.memo == memo  # in the signed body bytes: changing it breaks the signature
+    without = await make().build_and_sign(GRANTER, SUBACCOUNT, [market_order()])
+    assert decode(without)[0].memo == "" and without.tx_hash != with_memo.tx_hash
+    with pytest.raises(ValueError, match="memo"):
+        await make().build_and_sign(GRANTER, SUBACCOUNT, [market_order()], memo="x" * 257)
+
+
 async def test_stop_is_reduce_only_conditional_market_order():
     tx = await make().build_and_sign(GRANTER, SUBACCOUNT, [stop_order()])
     _, _, exec_message = decode(tx)
@@ -418,10 +441,24 @@ async def test_cancel_uses_conditional_mask_without_direction_and_goes_first():
     assert exec_message.msgs[1].type_url == "/injective.exchange.v2.MsgCreateDerivativeMarketOrder"
 
 
-def test_gas_covers_chain_fixed_gas_and_refuses_batch_update():
-    assert GAS_MARKET_ORDER >= 190_000
-    message = exchange_tx_pb2.MsgCreateDerivativeMarketOrder()
-    assert gas_limit_for([message]) == GAS_ANTE + GAS_MSG_EXEC + GAS_MARKET_ORDER
+def test_gas_covers_what_the_node_simulated_and_refuses_batch_update():
+    market = exchange_tx_pb2.MsgCreateDerivativeMarketOrder()
+    limit = exchange_tx_pb2.MsgCreateDerivativeLimitOrder()
+    cancel = exchange_tx_pb2.MsgCancelDerivativeOrder()
+    assert gas_limit_for([market]) == GAS_ANTE + GAS_MSG_EXEC + GAS_MARKET_ORDER
+    # Simulated on testnet on 2026-11-10, inside MsgExec. Real use ran up to 6% over a simulation,
+    # so every limit keeps at least a quarter on top.
+    measured = [
+        ([market], 552_587),
+        ([limit], 561_011),
+        ([limit, market], 1_054_260),
+    ]
+    for messages, used in measured:
+        assert gas_limit_for(messages) >= used * 5 // 4
+    # Not measured yet: a cancel gets what an order gets.
+    assert gas_limit_for([cancel]) == gas_limit_for([market])
+    # The script's own orders are signed by the wallet itself: 534,527 and 544,427 simulated.
+    assert GAS_ANTE + GAS_LIMIT_ORDER >= 544_427 * 5 // 4
     with pytest.raises(ValueError):
         gas_limit_for([exchange_tx_pb2.MsgBatchUpdateOrders()])
 
@@ -685,6 +722,20 @@ async def test_account_flat():
     assert account.available == Decimal("80")
     assert account.orders == ()
     assert account.height == 1000
+
+
+async def test_deposit_is_read_in_whole_tokens():
+    # Read from testnet on 2026-11-10: a subaccount that holds 18 USDC answers with this string.
+    measured = "18000000000000000000000000"
+    assert deposit_value("18") == measured
+    client = FakeClient()
+    client.deposits = {"availableBalance": measured, "totalBalance": measured}
+    account = await make(client).account(GRANTER, SUBACCOUNT)
+    assert account.equity == Decimal("18")
+    assert account.available == Decimal("18")
+
+    module = load_script("testnet_setup")
+    assert await module.subaccount_total(make(client), "55" * 32, QUOTE, 6) == Decimal("18")
 
 
 async def test_equity_adds_position_margin_back_and_counts_funding():
@@ -981,7 +1032,7 @@ async def test_funding_check_counts_quote_already_deposited():
         return {"balance": {"amount": str(10**18) if denom == "inj" else "0"}}
 
     client.fetch_bank_balance = bank
-    client.deposits = {"availableBalance": chain_value("400"), "totalBalance": chain_value("400")}
+    client.deposits = {"availableBalance": deposit_value("400"), "totalBalance": deposit_value("400")}
     keys = {"grantee": "44" * 32, "trader": "55" * 32, "maker": "66" * 32}
     assert await module.funding_shortfalls(make(client), keys, QUOTE, 6) == []
 
@@ -1087,3 +1138,460 @@ def test_wallet_file_permissions_are_repaired(tmp_path):
     os.chmod(path, 0o644)
     module.load_or_create_wallets(path)
     assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+# The small run and --check -----------------------------------------------------------------------
+
+BTC_MARKET = MarketInfo(
+    market_id=MARKET_ID,
+    ticker="BTC/USDC PERP",
+    quote_denom=QUOTE,
+    price_tick=Decimal("1"),
+    quantity_tick=Decimal("0.0001"),
+    min_notional=Decimal("1"),
+    taker_fee=Decimal("0.0005"),
+    maker_fee=Decimal("0"),
+    initial_margin_ratio=Decimal("0.019231"),
+)
+NO_DEPOSIT = {"availableBalance": "0", "totalBalance": "0"}
+
+
+def book(mark, best_bid="0", best_ask="0"):
+    """A snapshot with these prices. An empty side reads as 0, as the adapter reports it."""
+    return MarketSnapshot(
+        mark_price=Decimal(mark),
+        oracle_price=Decimal(mark),
+        best_bid=Decimal(best_bid),
+        best_ask=Decimal(best_ask),
+        bid_depth_usd=Decimal(0),
+        ask_depth_usd=Decimal(0),
+        funding_rate=Decimal(0),
+        height=1,
+        as_of_ms=NOW_MS,
+    )
+
+
+def fund(client, inj, quote):
+    """Every wallet holds this much INJ and this much quote, in whole units."""
+    amounts = {"inj": str(int(Decimal(inj) * 10**18)), QUOTE: str(int(Decimal(quote) * 10**6))}
+
+    async def bank(address, denom):
+        return {"balance": {"denom": denom, "amount": amounts[denom]}}
+
+    client.fetch_bank_balance = bank
+
+
+def offline(module, client, monkeypatch, now_ms=NOW_MS):
+    """Point a script's `run` at the fake node and the fixed test keys, away from the wallet file."""
+
+    async def close():
+        return None
+
+    client.close_chain_channel = close
+    monkeypatch.setattr(module, "load_or_create_wallets", lambda: TESTNET_KEYS)
+    monkeypatch.setattr(module, "make_testnet_chain", lambda keys, ticker: make(client, now_ms=now_ms))
+
+
+def test_small_run_asks_for_less_than_one_faucet_request():
+    module = load_script("testnet_setup")
+    inj, quote = module.minimums(small=True)
+    assert set(inj) == {"grantee", "trader", "maker"} and set(quote) == {"trader", "maker"}
+    assert all(amount < Decimal("20") for amount in quote.values())  # the faucet gives 20 a request
+    assert module.minimums() == (module.MIN_INJ, module.MIN_QUOTE)
+
+
+async def test_small_funding_check_passes_on_one_faucet_request():
+    module = load_script("testnet_setup")
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    fund(client, inj="0.02", quote="20")
+    assert await module.funding_shortfalls(make(client), TESTNET_KEYS, QUOTE, 6, small=True) == []
+    # The same wallets are far short of the full run: INJ on all three, quote on the two that trade.
+    assert len(await module.funding_shortfalls(make(client), TESTNET_KEYS, QUOTE, 6)) == 5
+
+    fund(client, inj="0.02", quote="17")
+    short = await module.funding_shortfalls(make(client), TESTNET_KEYS, QUOTE, 6, small=True)
+    assert len(short) == 2 and all("needs 18 of" in line for line in short)
+
+    # After setup has moved the quote into the subaccount, the check still passes.
+    fund(client, inj="0.02", quote="2")
+    client.deposits = {"availableBalance": deposit_value("18"), "totalBalance": deposit_value("18")}
+    assert await module.funding_shortfalls(make(client), TESTNET_KEYS, QUOTE, 6, small=True) == []
+
+    fund(client, inj="0.005", quote="2")
+    short = await module.funding_shortfalls(make(client), TESTNET_KEYS, QUOTE, 6, small=True)
+    assert len(short) == 3 and all("needs 0.01 INJ" in line for line in short)
+
+
+async def refuse_to_send(*args, **kwargs):
+    raise AssertionError("this run must not send a transaction")
+
+
+async def test_check_reports_a_funded_wallet_and_sends_nothing(monkeypatch, capsys):
+    module = load_script("testnet_setup")
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    fund(client, inj="0.02", quote="20")
+    offline(module, client, monkeypatch)
+    monkeypatch.setattr(module, "issue_grant", refuse_to_send)
+    monkeypatch.setattr(module, "deposit", refuse_to_send)
+
+    assert await module.run("BTC/USDC PERP", small=True, check=True) == 0
+    out = capsys.readouterr().out
+    assert "small run needs:" in out and "\nfunded\n" in out
+    assert "grants: not issued yet" in out
+    assert "deposit trader: setup would deposit 18" in out and "deposit maker: setup would deposit 18" in out
+    assert out.rstrip().endswith("check only: nothing was sent")
+    assert client.broadcasts == []
+
+
+async def test_check_reports_what_is_missing_and_sends_nothing(monkeypatch, capsys):
+    module = load_script("testnet_setup")
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    fund(client, inj="0", quote="0")
+    offline(module, client, monkeypatch)
+    monkeypatch.setattr(module, "issue_grant", refuse_to_send)
+    monkeypatch.setattr(module, "deposit", refuse_to_send)
+
+    assert await module.run("BTC/USDC PERP", small=True, check=True) == 2
+    out = capsys.readouterr().out
+    assert "waiting for funds:" in out and out.count("needs 0.01 INJ") == 3 and out.count("needs 18 of") == 2
+    assert out.rstrip().endswith("check only: nothing was sent")
+    assert client.broadcasts == []
+
+
+async def test_check_sees_grants_and_deposits_already_in_place(monkeypatch, capsys):
+    module = load_script("testnet_setup")
+    client = FakeClient()
+    client.deposits = {"availableBalance": deposit_value("18"), "totalBalance": deposit_value("18")}
+    client.stubAuthz.pages = [grant_page(*module.grant_messages(TESTNET_KEYS, MARKET_ID, FAR_FUTURE_S))]
+    fund(client, inj="0.02", quote="2")
+    offline(module, client, monkeypatch)
+
+    assert await module.run("BTC/USDC PERP", small=True, check=True) == 0
+    out = capsys.readouterr().out
+    assert "grants: in place" in out and "deposit trader: already 18" in out and "deposit maker: already 18" in out
+    assert client.broadcasts == []
+
+
+async def test_setup_without_funds_waits_and_sends_nothing(monkeypatch, capsys):
+    module = load_script("testnet_setup")
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    fund(client, inj="0", quote="0")
+    offline(module, client, monkeypatch)
+    monkeypatch.setattr(module, "issue_grant", refuse_to_send)
+    monkeypatch.setattr(module, "deposit", refuse_to_send)
+
+    assert await module.run("BTC/USDC PERP", small=True) == 2
+    assert "waiting for funds:" in capsys.readouterr().out
+    assert client.broadcasts == []
+
+
+@pytest.mark.parametrize("small, expected", [(True, ["13", "13"]), (False, ["45", "295"])])
+async def test_setup_deposits_up_to_the_floor_of_the_run(small, expected, monkeypatch):
+    module = load_script("testnet_setup")
+    client = FakeClient()
+    client.deposits = {"availableBalance": deposit_value("5"), "totalBalance": deposit_value("5")}
+    client.stubAuthz.pages = [grant_page(*module.grant_messages(TESTNET_KEYS, MARKET_ID, FAR_FUTURE_S))]
+    fund(client, inj="1", quote="400")
+    offline(module, client, monkeypatch)
+    monkeypatch.setattr(module, "issue_grant", refuse_to_send)  # the grants are already there
+    deposited = []
+
+    async def record(chain, hex_key, quote_denom, quote_decimals, amount):
+        deposited.append(amount)
+        return TxResult(status=TxStatus.OK)
+
+    monkeypatch.setattr(module, "deposit", record)
+    assert await module.run("BTC/USDC PERP", small=small) == 0
+    assert deposited == [Decimal(amount) for amount in expected]
+
+
+@pytest.mark.parametrize(
+    "mark, best_bid, best_ask, expected",
+    [
+        ("74216.72", "73900", "74500", ("74142", "74291")),  # nothing in the way: 0.1% either side of mark
+        ("74216.72", "0", "0", ("74142", "74291")),  # an empty book
+        ("74216.72", "74448", "74748", ("74449", "74450")),  # a stranger's bid above mark (testnet, 2026-11-10)
+        ("74216", "73900", "74000", ("73998", "73999")),  # a stranger's ask below mark
+        ("74216.72", "74448", "74460", ("74449", "74450")),  # both in the way, room between them
+        ("74216.72", "74448", "74449", None),  # no price left between the strangers
+        ("74216.72", "76500", "76600", None),  # room only beyond what the trader's market orders accept
+    ],
+)
+def test_house_orders_move_inside_a_strangers_order(mark, best_bid, best_ask, expected):
+    cases = load_script("testnet_cases")
+    quotes = cases.maker_quotes(BTC_MARKET, book(mark, best_bid, best_ask))
+    assert quotes == (None if expected is None else tuple(Decimal(price) for price in expected))
+
+
+def test_house_orders_always_rest_as_the_best_price_on_their_side():
+    cases = load_script("testnet_cases")
+    mark = Decimal("74216.72")
+    for best_bid in (0, 70000, 74100, 74216, 74217, 74448, 75000):
+        for gap in (1, 2, 3, 50, 2000):
+            for best_ask in (0, best_bid + gap):
+                snapshot = book(mark, best_bid, best_ask)
+                quotes = cases.maker_quotes(BTC_MARKET, snapshot)
+                if quotes is None:
+                    continue
+                bid, ask = quotes
+                assert bid < ask and bid % 1 == 0 and ask % 1 == 0
+                assert bid > snapshot.best_bid
+                assert snapshot.best_ask == 0 or ask < snapshot.best_ask
+                assert mark * Decimal("0.97") <= bid and ask <= mark * Decimal("1.03")
+
+
+def test_house_orders_stay_on_the_price_grid_beside_an_off_grid_order():
+    cases = load_script("testnet_cases")
+    assert cases.maker_quotes(BTC_MARKET, book("74216.72", "74448.5", "74748.5")) == (Decimal("74449"), Decimal("74450"))
+
+
+def test_small_run_selects_v1_alone():
+    cases = load_script("testnet_cases")
+    assert cases.selected_cases(None, small=False) == list(cases.CASES)
+    assert cases.selected_cases(None, small=True) == ["v1"]
+    assert cases.selected_cases("v1", small=True) == ["v1"]
+    assert cases.selected_cases("a, v1", small=False) == ["a", "v1"]
+    with pytest.raises(SystemExit) as too_big:
+        cases.selected_cases("a,v1", small=True)
+    assert "['a'] need the full funding" in str(too_big.value)
+    with pytest.raises(SystemExit) as unknown:
+        cases.selected_cases("v1,z", small=False)
+    assert "unknown cases: ['z']" in str(unknown.value)
+
+
+def test_small_run_ties_up_less_than_its_funding():
+    setup = load_script("testnet_setup")
+    cases = load_script("testnet_cases")
+    small = cases.Ctx(chain=None, keys=TESTNET_KEYS, info=BTC_MARKET, dry_run=True, small=True)
+    full = cases.Ctx(chain=None, keys=TESTNET_KEYS, info=BTC_MARKET, dry_run=True)
+    assert (small.order_lots, small.maker_depth) == (1, 1) and (full.order_lots, full.maker_depth) == (3, 2)
+
+    # With a stranger's bid pushing the house orders above mark. The floor of 18 covers the maker up
+    # to a BTC price of about 119,000; above that the small run needs a second faucet request.
+    for mark in (Decimal("74216.72"), Decimal("100000")):
+        snapshot = book(mark, mark * Decimal("1.003"), mark * Decimal("1.007"))
+        quantity = cases.lots(small, small.order_lots, mark)
+        assert quantity == Decimal("0.0001")
+        bid, ask = cases.maker_quotes(BTC_MARKET, snapshot)
+        trader = cases.margin_for(quantity, mark * (1 + cases.TAKER_SLIPPAGE))
+        # The maker rests an ask and a bid. A close that fails adds one more bid in trader_reset.
+        maker = cases.margin_for(quantity, ask) + 2 * cases.margin_for(quantity, bid)
+        assert trader < setup.SMALL_MIN_QUOTE["trader"] / 2
+        assert maker < setup.SMALL_MIN_QUOTE["maker"]
+
+
+def test_plan_lines_say_what_v1_would_place():
+    cases = load_script("testnet_cases")
+    ctx = cases.Ctx(chain=None, keys=TESTNET_KEYS, info=BTC_MARKET, dry_run=True, small=True)
+    assert cases.plan_lines(ctx, book("74216.72", "74448", "74748")) == [
+        "book: mark 74216.72 best bid 74448 best ask 74748",
+        "v1 order: 0.0001 (about 7.42 quote), trader margin up to 3.82",
+        "house orders: bid 74449 and ask 74450, 0.0001 each, maker margin about 7.44",
+    ]
+    assert cases.plan_lines(ctx, book("74216.72"))[0] == "book: mark 74216.72 best bid none best ask none"
+    assert "no room in this book" in cases.plan_lines(ctx, book("74216.72", "74448", "74449"))[2]
+
+    full = cases.Ctx(chain=None, keys=TESTNET_KEYS, info=BTC_MARKET, dry_run=True)
+    assert "0.0006 each" in cases.plan_lines(full, book("74216.72"))[2]
+
+
+def v1_doubles(cases, monkeypatch, snapshot, quantity):
+    """Stand-ins for the chain under case_v1: what the maker rested and what the grantee sent."""
+    placed, sent = [], []
+    position = Position(
+        side=Side.LONG, quantity=quantity, entry_price=Decimal("74450"), margin=Decimal("3.8"), unrealized_pnl=Decimal(0)
+    )
+    stop = RestingOrder(
+        order_hash="0x1", cid="v1-stop", kind=OrderKind.STOP, side=Side.SHORT, quantity=quantity,
+        trigger_price=Decimal("72732"), worst_price=Decimal("70550"), reduce_only=True,
+    )
+
+    def account(held, orders=()):
+        return Account(subaccount_id="sub", equity=Decimal(18), available=Decimal(14), position=held, orders=orders)
+
+    states = iter([account(position), account(position, (stop,)), account(None)])
+
+    async def snapshot_for_case(ctx):
+        return snapshot
+
+    async def maker_order(ctx, side, price, quantity):
+        placed.append((side, price, quantity))
+        return TxResult(status=TxStatus.OK)
+
+    async def send_grantee_orders(ctx, orders, row, cancels=()):
+        sent.extend(orders)
+        return TxResult(status=TxStatus.OK)
+
+    async def state(ctx):
+        return next(states)
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(cases, "snapshot_for_case", snapshot_for_case)
+    monkeypatch.setattr(cases, "maker_order", maker_order)
+    monkeypatch.setattr(cases, "send_grantee_orders", send_grantee_orders)
+    monkeypatch.setattr(cases, "state", state)
+    for name in ("wait_blocks", "trader_reset", "maker_cancel_all"):
+        monkeypatch.setattr(cases, name, nothing)
+    monkeypatch.setattr(cases, "SETTLE_S", 0)
+    return placed, sent
+
+
+@pytest.mark.parametrize("small, order, house", [(True, "0.0001", "0.0001"), (False, "0.0003", "0.0006")])
+async def test_v1_trades_between_the_house_orders(small, order, house, monkeypatch):
+    cases = load_script("testnet_cases")
+    ctx = cases.Ctx(chain=None, keys=TESTNET_KEYS, info=BTC_MARKET, dry_run=False, small=small)
+    placed, sent = v1_doubles(cases, monkeypatch, book("74216.72", "74448", "74748"), Decimal(order))
+    row = cases.Row(case="v1", expected="")
+    await cases.case_v1(ctx, row)
+
+    assert placed == [(Side.SHORT, Decimal("74450"), Decimal(house)), (Side.LONG, Decimal("74449"), Decimal(house))]
+    assert [(request.kind, request.side, request.quantity) for request in sent] == [
+        (OrderKind.MARKET, Side.LONG, Decimal(order)),
+        (OrderKind.STOP, Side.SHORT, Decimal(order)),
+        (OrderKind.MARKET, Side.SHORT, Decimal(order)),
+    ]
+    assert sent[2].reduce_only and not sent[0].reduce_only
+    assert row.outcome == "PASS" and "house_bid=74449 house_ask=74450" in row.detail
+
+
+async def test_v1_places_nothing_when_the_book_leaves_no_room(monkeypatch):
+    cases = load_script("testnet_cases")
+    ctx = cases.Ctx(chain=None, keys=TESTNET_KEYS, info=BTC_MARKET, dry_run=False, small=True)
+    placed, sent = v1_doubles(cases, monkeypatch, book("74216.72", "74448", "74449"), Decimal("0.0001"))
+    row = cases.Row(case="v1", expected="")
+    await cases.case_v1(ctx, row)
+    assert row.outcome == "BLOCKED" and "best_bid=74448 best_ask=74449" in row.detail
+    assert placed == [] and sent == []
+
+
+async def test_small_dry_run_signs_v1_alone_and_broadcasts_nothing():
+    cases = load_script("testnet_cases")
+    client = FakeClient()
+    chain = make(client)
+    ctx = cases.Ctx(chain=chain, keys=TESTNET_KEYS, info=await chain.market(), dry_run=True, small=True)
+    rows = await cases.dry_run_rows(ctx, ["v1"])
+    assert [(row.case, row.outcome) for row in rows] == [("v1", "DRY-RUN")] and "msgs=1" in rows[0].detail
+    assert [row.case for row in await cases.dry_run_rows(ctx)] == list(cases.CASES)
+    assert client.broadcasts == []
+
+
+async def test_small_dry_run_from_the_top_prints_the_plan_and_sends_nothing(monkeypatch, capsys):
+    cases = load_script("testnet_cases")
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    fund(client, inj="0", quote="0")
+    offline(cases, client, monkeypatch, now_ms=1_794_152_000_000)
+
+    assert await cases.run("BTC/USDC PERP", ["v1"], dry_run=True, small=True) == 0
+    out = capsys.readouterr().out
+    assert "book: mark" in out and "v1 order:" in out and "house orders:" in out
+    assert "DRY-RUN" in out and "\na " not in out
+    assert client.broadcasts == []
+
+    # Without --dry-run the same unfunded wallets stop the run before anything is signed.
+    assert await cases.run("BTC/USDC PERP", ["v1"], dry_run=False, small=True) == 2
+    out = capsys.readouterr().out
+    assert "BLOCKED, wallets are not funded" in out and out.count("needs 18 of") == 2
+    assert client.broadcasts == []
+
+
+def inj_held(grantee, trader, maker):
+    return {role: {"inj": Decimal(amount)} for role, amount in (("grantee", grantee), ("trader", trader), ("maker", maker))}
+
+
+def test_one_funded_wallet_shares_its_inj_with_the_others():
+    module = load_script("testnet_setup")
+    # The faucet served the trader and refused the other two (testnet, 2026-11-10).
+    held = inj_held("0", "1", "0")
+    assert module.inj_short(held, small=True) == ["grantee", "maker"]
+    assert module.inj_share(held, small=True) == ("trader", Decimal("0.33"))
+    assert module.share_line(held, small=True) == "share INJ: --share-inj would send 0.3300 INJ from trader to each of grantee, maker"
+    # One INJ cannot bring three wallets to the 0.5 of the full run.
+    assert module.inj_share(held) == ("trader", Decimal(0))
+    assert module.share_line(held, small=False) == "share INJ: no wallet holds enough to cover grantee, maker"
+
+    assert module.inj_share(inj_held("0.5", "1", "0"), small=True) == ("trader", Decimal("0.495"))
+    assert module.inj_share(inj_held("0.004", "0.004", "0.004"), small=True)[1] == 0  # nobody can give
+    assert module.inj_share(inj_held("0", "0.03", "0"), small=True)[1] == 0  # a share would be under the floor
+    assert module.inj_short(inj_held("0.01", "0.01", "0.01"), small=True) == []
+    assert module.share_line(inj_held("0.01", "0.01", "0.01"), small=True) is None
+
+
+async def test_share_inj_sends_one_transaction_and_stops_before_grants_and_deposits(monkeypatch, capsys):
+    module = load_script("testnet_setup")
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    trader = module.address_of(TESTNET_KEYS["trader"])
+
+    async def bank(address, denom):
+        amount = (10**18 if address == trader else 0) if denom == "inj" else 20 * 10**6
+        return {"balance": {"denom": denom, "amount": str(amount)}}
+
+    client.fetch_bank_balance = bank
+    offline(module, client, monkeypatch)
+    monkeypatch.setattr(module, "issue_grant", refuse_to_send)
+    monkeypatch.setattr(module, "deposit", refuse_to_send)
+    sent = []
+
+    async def send_and_wait(chain, tx):
+        sent.append(tx)
+        return TxResult(status=TxStatus.OK)
+
+    monkeypatch.setattr(module, "send_and_wait", send_and_wait)
+
+    assert await module.run("BTC/USDC PERP", small=True, share_inj=True) == 0
+    assert "share INJ: trader sent 0.3300 INJ to each of grantee, maker: ok code=0" in capsys.readouterr().out
+    assert len(sent) == 1 and sent[0].signer == trader
+
+    body = cosmos_tx_pb2.TxBody.FromString(cosmos_tx_pb2.TxRaw.FromString(sent[0].tx_bytes).body_bytes)
+    sends = [bank_tx_pb2.MsgSend.FromString(message.value) for message in body.messages]
+    assert [message.type_url for message in body.messages] == ["/cosmos.bank.v1beta1.MsgSend"] * 2
+    assert [(send.from_address, send.to_address) for send in sends] == [
+        (trader, module.address_of(TESTNET_KEYS["grantee"])),
+        (trader, module.address_of(TESTNET_KEYS["maker"])),
+    ]
+    assert all([(coin.denom, coin.amount) for coin in send.amount] == [("inj", str(33 * 10**16))] for send in sends)
+
+
+async def test_share_inj_sends_nothing_when_no_wallet_can_cover_the_others(monkeypatch, capsys):
+    module = load_script("testnet_setup")
+    monkeypatch.setattr(module, "send_and_wait", refuse_to_send)
+
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    fund(client, inj="0", quote="20")
+    offline(module, client, monkeypatch)
+    assert await module.run("BTC/USDC PERP", small=True, share_inj=True) == 2
+    assert "no wallet holds enough to cover grantee, trader, maker, nothing was sent" in capsys.readouterr().out
+
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    fund(client, inj="0.02", quote="20")
+    offline(module, client, monkeypatch)
+    assert await module.run("BTC/USDC PERP", small=True, share_inj=True) == 0
+    assert "every wallet already has its INJ, nothing was sent" in capsys.readouterr().out
+    assert client.broadcasts == []
+
+
+async def test_check_says_what_sharing_would_do(monkeypatch, capsys):
+    module = load_script("testnet_setup")
+    client = FakeClient()
+    client.deposits = NO_DEPOSIT
+    trader = module.address_of(TESTNET_KEYS["trader"])
+
+    async def bank(address, denom):
+        amount = (10**18 if address == trader else 0) if denom == "inj" else 20 * 10**6
+        return {"balance": {"denom": denom, "amount": str(amount)}}
+
+    client.fetch_bank_balance = bank
+    offline(module, client, monkeypatch)
+    assert await module.run("BTC/USDC PERP", small=True, check=True) == 2
+    out = capsys.readouterr().out
+    assert "share INJ: --share-inj would send 0.3300 INJ from trader to each of grantee, maker" in out
+    assert out.rstrip().endswith("check only: nothing was sent") and client.broadcasts == []

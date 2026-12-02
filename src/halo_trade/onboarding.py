@@ -19,7 +19,10 @@ wallets already in `users` skip both that limit and the challenge cap, so they c
 """
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import functools
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -34,16 +37,18 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Optional
+from urllib.parse import urlsplit
 
 import bech32
 from eth_account import Account
 from eth_account.messages import encode_defunct
 from eth_utils import to_checksum_address
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from starlette.requests import HTTPConnection
 
-from . import plugin, tuning as tunings
+from . import backtest, guidance, manifest as manifests, plugin, receipts, runs, tuning as tunings
 from .account_view import result_r, unrealized_r
 from .auth import RateLimiter
 from .chain.base import Account as ChainAccount, ChainUnavailable, OrderKind, Position, Side
@@ -51,6 +56,7 @@ from .chain.shared import SharedValue
 from .context import AppContext
 from .contracts import CloseIn, ErrorCode
 from .limits import ApiError, is_transfer, rejected
+from .live import LiveClosed, LiveHub, Viewer, candle_row, default_upstreams
 from .service import TERMINAL_STAGES, Service, User, _live_order, window_of
 from .startup import parse_trusted_proxies, site_host
 from .strategies import PRESET_EXITS, PRESETS
@@ -72,15 +78,38 @@ CHAT_PER_MIN = 12  # per session; the day's messages and the model budget are co
 CHAT_MAX_CHARS = 2000  # one chat message; the engine cuts its own input at the same length
 CHAT_HISTORY_PER_MIN = 30  # per session
 AGENT_DECISIONS = 100  # of the 96 a day at the default interval, enough to reach the last trade
+RECEIPTS_PER_MIN = 30  # per session: each Verify reads one stretch of the chain
 AGENT_TRADES = 20
 CLOSE_LOG_GRACE_MS = 60_000  # a close request is logged just after the close it asked for lands
 HISTORY_MIN_MS = 3_600_000  # a line drawn from less than this says nothing
 HISTORY_MIN_POINTS = 12
 HISTORY_BUCKETS = 60  # keeps a low and a high from each, so thinning cannot hide a drop
 CANDLES_PER_MIN = 60  # per client
-CANDLES_SHOWN = 168  # a week of hours
-CANDLES_CACHE_MS = 30_000  # one chain read per this, however many pages are polling
-CANDLES_PERIOD_MS = 3_600_000
+BACKTEST_PER_MIN = 6  # per client; a replay costs a second of CPU and the history reads below
+BACKTEST_RESULT_MS = 10 * 60_000  # one answer per settings, period and size for this long
+BACKTEST_HISTORY_MS = 10 * 60_000  # the market history is read again at most this often
+BACKTEST_EQUITY = (Decimal(50), Decimal(400))  # the start size a replay may use, in USDC
+BACKTEST_RESULTS_KEPT = 64
+BACKTEST_REPLAY_LEAD_MS = 48 * 3_600_000  # hourly bars sent before the period, so its replay starts with context
+CANDLES_CACHE_MS = 30_000  # one chain read per this and candle length, however many pages are polling
+# The candle lengths the chart offers: how long one is, and how many are sent.
+CANDLE_LENGTHS: dict[str, tuple[int, int]] = {
+    "1m": (60_000, 720),  # twelve hours
+    "5m": (300_000, 576),  # two days
+    "15m": (900_000, 480),  # five days
+    "1h": (3_600_000, 500),  # three weeks
+    "4h": (14_400_000, 500),  # twelve weeks
+    "1d": (86_400_000, 365),  # a year
+}
+CANDLE_LENGTH_DEFAULT = "1h"
+# The page's chart can also show Injective's own candles. Empty is the server's usual source.
+CANDLE_SOURCE_INJECTIVE = "injective"
+CANDLE_SOURCES = ("", CANDLE_SOURCE_INJECTIVE)
+# `/onboard/live`: the chart's newest bar, pushed. Limits on open sockets live with the hub (live.py).
+LIVE_MESSAGE_BYTES = 256  # one watch message from the page is under 80
+CLOSE_POLICY = 1008  # a foreign origin, a bad message, no watch in time, or the network turned off
+CLOSE_TRY_LATER = 1013  # over the per-client or the total limit of open sockets
+CLOSE_GOING_AWAY = 1001  # the server is shutting down
 AGENT_LESSONS = 5
 UNCLAIMED_SLOT_MS = 24 * 3600 * 1000  # a wallet that never started its agent holds a slot this long
 ACTIONS = ("onboard", "pause", "resume", "revoke", "telegram")
@@ -125,6 +154,12 @@ _ACTION_TEXT = {
     ),
 }
 
+# Signed only by the lab's operators (lab/web.py), never through /onboard/start: not an `Action`.
+_ACTION_TEXT["lab"] = (
+    "Sign in to the halo-trade backtest lab on Injective {network}. It reads past prices and can queue research; "
+    "it cannot trade or move funds. It costs no gas. Only sign this on this site."
+)
+
 TELEGRAM_DISCONNECTED = "This chat is now disconnected from its wallet. You will get no more messages about it here."
 
 # chain_id / evm_chain_id match the SDK defaults for MetaMask signing on each network.
@@ -133,20 +168,30 @@ NETWORKS: dict[str, dict[str, Any]] = {
         "chain_id": "injective-888",
         "evm_chain_id": 11155111,
         "explorer_tx": "https://testnet.explorer.injective.network/transaction/",
+        # The explorer's API keeps every transaction; a public node keeps about the last day.
+        "explorer_api": "https://testnet.sentry.exchange.grpc-web.injective.network/api/explorer/v1",
+        # Every fill of a subaccount, with the client order id of its order: a record page reads it itself.
+        "trades_api": "https://testnet.sentry.exchange.grpc-web.injective.network/api/exchange/derivative/v2/trades",
+        "lcd": "https://testnet.sentry.lcd.injective.network",  # a node's own copy of a transaction, seconds before the explorer has it
         "connect_hosts": (
             "https://testnet.sentry.lcd.injective.network",
             "https://testnet.sentry.tm.injective.network",
             "https://testnet.sentry.chain.grpc-web.injective.network",
+            "https://testnet.sentry.exchange.grpc-web.injective.network",
         ),
     },
     "mainnet": {
         "chain_id": "injective-1",
         "evm_chain_id": 1,
         "explorer_tx": "https://explorer.injective.network/transaction/",
+        "explorer_api": "https://sentry.exchange.grpc-web.injective.network/api/explorer/v1",
+        "trades_api": "https://sentry.exchange.grpc-web.injective.network/api/exchange/derivative/v2/trades",
+        "lcd": "https://sentry.lcd.injective.network",
         "connect_hosts": (
             "https://sentry.lcd.injective.network",
             "https://sentry.tm.injective.network",
             "https://sentry.chain.grpc-web.injective.network",
+            "https://sentry.exchange.grpc-web.injective.network",
         ),
     },
 }
@@ -255,7 +300,7 @@ def _agent_available(ctx: AppContext) -> bool:
     return ctx.llm is not None and plugin.engine() is not None
 
 
-def _ctx(request: Request) -> AppContext:
+def _ctx(request: HTTPConnection) -> AppContext:
     return request.app.state.ctx
 
 
@@ -268,7 +313,7 @@ def _trusted_proxies(value: str) -> tuple[Any, ...]:
     return parse_trusted_proxies(value)
 
 
-def _client_ip(request: Request, ctx: AppContext) -> str:
+def _client_ip(request: HTTPConnection, ctx: AppContext) -> str:
     """The client's address. `X-Forwarded-For` counts only when the peer is a configured proxy."""
     peer = request.client.host if request.client else "unknown"
     proxies = _trusted_proxies(ctx.settings.trusted_proxy)
@@ -289,8 +334,8 @@ def _in_networks(address: str, networks: tuple[Any, ...]) -> bool:
     return any(ip in network for network in networks)
 
 
-def _client_key(request: Request, ctx: AppContext) -> str:
-    """Rate-limit bucket for a client. An IPv6 client gets one /64, the unit one subscriber holds."""
+def _client_key(request: HTTPConnection, ctx: AppContext) -> str:
+    """Rate-limit bucket for a client (a request or a WebSocket). An IPv6 client gets one /64, the unit one subscriber holds."""
     address = _client_ip(request, ctx)
     try:
         ip = ipaddress.ip_address(address)
@@ -404,7 +449,7 @@ def release_telegram_link(db: Any, user_id: int, now: int) -> None:
     """Forget what the chat lane holds for this wallet, inside the caller's transaction, and tell the
     chat that held the link. Nothing a chat typed or saved may reach whoever connects next."""
     link = db.execute("SELECT chat_id FROM telegram_links WHERE user_id=?", (user_id,)).fetchone()
-    for table in ("telegram_links", "telegram_link_codes", "chat_memory", "chat_turns"):
+    for table in ("telegram_links", "telegram_link_codes", "chat_memory", "chat_turns", "chat_events"):
         db.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
     db.execute("DELETE FROM telegram_outbox WHERE user_id=? AND sent_ms IS NULL AND kind<>'disconnected'", (user_id,))
     if link is not None:
@@ -485,9 +530,14 @@ async def onboard_config(request: Request) -> dict[str, Any]:
             "decision_interval_s": ctx.settings.decision_interval_s,
             "risk_per_trade": str(ctx.settings.risk.risk_per_trade),
             "daily_loss": str(ctx.settings.risk.daily_loss),
+            # How far the account may fall from its high before the agent stops: shown, not chosen.
+            "max_drawdown": str(ctx.settings.risk.max_drawdown),
+            "max_leverage": str(ctx.settings.risk.max_leverage),
         },
         "agent_available": _agent_available(ctx),
         "telegram_bot": ctx.settings.telegram_bot_username if ctx.settings.telegram_configured else None,
+        # The chat acts at once and unsigned (HALO_CHAT_ACTS): the page says so and refreshes after it.
+        "chat_acts": ctx.settings.chat_acts,
     }
 
 
@@ -765,14 +815,6 @@ async def onboard_complete(request: Request, body: SessionIn) -> JSONResponse:
     return JSONResponse({"ok": True, "status": status, "inj_address": inj, "subaccount_id": sub}, headers=NO_STORE)
 
 
-def _close_run(db: Any, user_id: int, reason: str, now: int) -> Optional[int]:
-    row = db.execute("SELECT id FROM strategy_runs WHERE user_id=? AND status='active'", (user_id,)).fetchone()
-    if row is None:
-        return None
-    db.execute("UPDATE strategy_runs SET status='stopped', stop_reason=?, stopped_ms=? WHERE id=?", (reason, now, row["id"]))
-    return row["id"]
-
-
 async def _read_end_equity(ctx: AppContext, inj: str, sub: str, run_id: Optional[int]) -> Optional[ChainAccount]:
     """Done after the status change, so a stop takes effect even while the chain cannot be read."""
     try:
@@ -785,40 +827,57 @@ async def _read_end_equity(ctx: AppContext, inj: str, sub: str, run_id: Optional
     return account
 
 
-async def _status_change(
-    ctx: AppContext, body: ProofIn, action: str, allowed_from: tuple[str, ...], new_status: str, stop_reason: str
-) -> tuple[dict[str, Any], Optional[int]]:
-    """Returns the response body and the strategy run this closed, if any."""
-    _network(ctx)
-    now = ctx.clock()
+Verify = Callable[[Any, int], None]
+
+
+def _signed(ctx: AppContext, body: ProofIn, action: str) -> tuple[str, Verify]:
+    """The wallet's address, and the check of its signature for `action` that runs inside the write
+    and spends the challenge it signed."""
     eth = body.eth_address
     inj = eth_to_inj(eth)
-    async with _write_tx(ctx) as db:
+
+    def verify(db: Any, now: int) -> None:
         _check_signature(ctx, action, eth, inj, body.signature, now)
+        db.execute("DELETE FROM onboard_challenges WHERE inj_address=? AND action=?", (inj, action))
+
+    return inj, verify
+
+
+async def _status_change(
+    ctx: AppContext, inj: str, verify: Optional[Verify], allowed_from: tuple[str, ...], new_status: str, stop_reason: str
+) -> tuple[dict[str, Any], Optional[int]]:
+    """Returns the response body and the strategy run this closed, if any. `verify` is the signature
+    check; only the chat's own stop (HALO_CHAT_ACTS) passes None."""
+    _network(ctx)
+    now = ctx.clock()
+    async with _write_tx(ctx) as db:
+        if verify is not None:
+            verify(db, now)
         wallet = _wallet(db, inj)
         if wallet is None:
             raise _Deny(404, "USER_NOT_FOUND")
         status = wallet["status"]
         user_id = wallet["id"]
-        db.execute("DELETE FROM onboard_challenges WHERE inj_address=? AND action=?", (inj, action))
         if status == new_status:
             return {"ok": True, "status": status, "changed": False}, None
         if status not in allowed_from:
             raise _Deny(409, "BAD_STATE", limit=f"status={status}")
         if new_status == "revoked":
             # The token stops matching regardless of what checks the agent API performs.
-            db.execute("UPDATE users SET status='revoked', token_hash=? WHERE id=?", ("revoked:" + secrets.token_hex(32), user_id))
+            # The record goes private with the access: a wallet that has left can no longer turn it off itself.
+            db.execute("UPDATE users SET status='revoked', token_hash=?, record_public_ms=NULL WHERE id=?", ("revoked:" + secrets.token_hex(32), user_id))
             db.execute("DELETE FROM strategies WHERE user_id=?", (user_id,))
             release_telegram_link(db, user_id, now)
             # The agent's memory goes with the wallet's access. Disconnecting Telegram alone keeps it.
             for table in PER_WALLET_MEMORY_TABLES:
                 db.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
+            db.execute("DELETE FROM system_state WHERE key=?", (guidance.key(user_id),))
             # Coming back needs a fresh proof.
             db.execute("DELETE FROM onboard_sessions WHERE inj_address=?", (inj,))
             db.execute("DELETE FROM onboard_challenges WHERE inj_address=?", (inj,))
         else:
             db.execute("UPDATE users SET status=? WHERE id=?", (new_status, user_id))
-        run_id = _close_run(db, user_id, stop_reason, now)
+        run_id = runs.stop(db, user_id, stop_reason, now)
     return {"ok": True, "status": new_status, "changed": True}, run_id
 
 
@@ -826,9 +885,18 @@ async def _status_change(
 @_denied
 async def onboard_pause(request: Request, body: ProofIn) -> dict[str, Any]:
     ctx = _ctx(request)
-    result, run_id = await _status_change(ctx, body, "pause", ("active",), "paused", "user")
+    inj, verify = _signed(ctx, body, "pause")
+    result, run_id = await _status_change(ctx, inj, verify, ("active",), "paused", "user")
     if run_id is not None:
-        await _read_end_equity(ctx, eth_to_inj(body.eth_address), subaccount_id(body.eth_address), run_id)
+        await _read_end_equity(ctx, inj, subaccount_id(body.eth_address), run_id)
+    return result
+
+
+async def pause_from_chat(ctx: AppContext, user: User) -> dict[str, Any]:
+    """The owner's chat stops the agent, as the Stop button does, with no signature (HALO_CHAT_ACTS)."""
+    result, run_id = await _status_change(ctx, user.inj_address, None, ("active",), "paused", "chat")
+    if run_id is not None:
+        await _read_end_equity(ctx, user.inj_address, user.subaccount_id, run_id)
     return result
 
 
@@ -845,8 +913,28 @@ async def onboard_resume(request: Request, body: ResumeIn) -> dict[str, Any]:
         raise _Deny(409, "AGENT_UNAVAILABLE")
     eth = body.eth_address
     inj = eth_to_inj(eth)
-    sub = subaccount_id(eth)
     _check_signature(ctx, "resume", eth, inj, body.signature, ctx.clock(), preset=body.preset, tuning=chosen)
+
+    def verify(db: Any, now: int) -> None:
+        _check_signature(ctx, "resume", eth, inj, body.signature, now, preset=body.preset, tuning=chosen)
+        db.execute("DELETE FROM onboard_challenges WHERE inj_address=? AND action='resume'", (inj,))
+
+    return await _start_run(ctx, inj, subaccount_id(eth), body.preset, chosen, verify)
+
+
+async def start_from_chat(ctx: AppContext, user: User, preset: str, tuning: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """The owner's chat starts the agent, or restarts it under new settings, with no signature
+    (HALO_CHAT_ACTS). The same checks as `/onboard/resume` otherwise: grant, balance, free slots."""
+    _network(ctx)
+    if preset not in PRESETS:
+        raise _Deny(400, "BAD_PRESET")
+    chosen = _chosen_tuning(ctx, "resume", preset, tuning)
+    if not _agent_available(ctx):
+        raise _Deny(409, "AGENT_UNAVAILABLE")
+    return await _start_run(ctx, user.inj_address, user.subaccount_id, preset, chosen, None)
+
+
+async def _start_run(ctx: AppContext, inj: str, sub: str, preset: str, chosen: Optional[dict[str, Any]], verify: Optional[Verify]) -> dict[str, Any]:
     prior = _wallet(ctx.db, inj)
     if prior is None:
         raise _Deny(404, "USER_NOT_FOUND")
@@ -860,17 +948,19 @@ async def onboard_resume(request: Request, body: ResumeIn) -> dict[str, Any]:
 
     now = ctx.clock()
     stored = tunings.dumps(chosen)
+    # What the run is fixed under: these settings, and the engine's own account of how it judges.
+    manifest = manifests.build(ctx.settings, preset, chosen, plugin.engine().judge(ctx.settings))
     async with _write_tx(ctx) as db:
-        _check_signature(ctx, "resume", eth, inj, body.signature, now, preset=body.preset, tuning=chosen)
+        if verify is not None:
+            verify(db, now)
         wallet = _wallet(db, inj)
         if wallet is None:
             raise _Deny(404, "USER_NOT_FOUND")
-        db.execute("DELETE FROM onboard_challenges WHERE inj_address=? AND action='resume'", (inj,))
         if wallet["status"] == "active" and wallet["started"]:
             # Running already. The same settings signed again change nothing. Different ones take over
             # below: the run under the old settings ends and one under the signed settings begins.
             current = db.execute("SELECT preset, tuning FROM strategies WHERE user_id=?", (wallet["id"],)).fetchone()
-            if current["preset"] == body.preset and tunings.resolve(current["preset"], current["tuning"], ctx.settings) == chosen:
+            if current["preset"] == preset and tunings.resolve(current["preset"], current["tuning"], ctx.settings) == chosen:
                 return {"ok": True, "status": "active", "changed": False}
         if wallet["status"] not in ("active", "paused"):
             raise _Deny(409, "BAD_STATE", limit=f"status={wallet['status']}")
@@ -880,16 +970,11 @@ async def onboard_resume(request: Request, body: ResumeIn) -> dict[str, Any]:
             "INSERT INTO strategies(user_id,preset,tuning,next_run_ms,updated_ms,wake_reason) VALUES(?,?,?,?,?,'first') "
             "ON CONFLICT(user_id) DO UPDATE SET preset=excluded.preset, tuning=excluded.tuning, next_run_ms=excluded.next_run_ms, "
             "updated_ms=excluded.updated_ms, wake_reason='first', last_mark=NULL, last_wake_ms=NULL",
-            (wallet["id"], body.preset, stored, now, now),
+            (wallet["id"], preset, stored, now, now),
         )
         db.execute("UPDATE users SET status='active' WHERE id=?", (wallet["id"],))
-        ended = _close_run(db, wallet["id"], "superseded", now)  # only one may be active
-        if ended is not None:
-            db.execute("UPDATE strategy_runs SET end_equity=? WHERE id=?", (str(account.equity), ended))
-        db.execute(
-            "INSERT INTO strategy_runs(user_id,preset,tuning,status,start_equity,started_ms) VALUES(?,?,?,'active',?,?)",
-            (wallet["id"], body.preset, stored, str(account.equity), now),
-        )
+        runs.stop(db, wallet["id"], "superseded", now, account.equity)  # only one may be active
+        runs.start(db, user_id=wallet["id"], preset=preset, tuning=stored, manifest=manifest, equity=account.equity, now=now)
     return {"ok": True, "status": "active", "changed": True}
 
 
@@ -897,8 +982,8 @@ async def onboard_resume(request: Request, body: ResumeIn) -> dict[str, Any]:
 @_denied
 async def onboard_revoke(request: Request, body: ProofIn) -> dict[str, Any]:
     ctx = _ctx(request)
-    result, run_id = await _status_change(ctx, body, "revoke", ("active", "paused"), "revoked", "revoked")
-    inj = eth_to_inj(body.eth_address)
+    inj, verify = _signed(ctx, body, "revoke")
+    result, run_id = await _status_change(ctx, inj, verify, ("active", "paused"), "revoked", "revoked")
     sub = subaccount_id(body.eth_address)
     grantee, grant_list, _ = _grant_details(ctx)
     # None when unknown: the DB change already happened and the page warns about it.
@@ -974,8 +1059,12 @@ async def _account_view(service: Service, user: User) -> tuple[dict[str, Any], O
     try:
         account = await service.read_account(user)
     except ChainUnavailable:
-        return {"position": None, "position_unavailable": True, "daily_loss": None}, None
-    return {"position": _position_fields(service, user, account), "daily_loss": _daily_loss(service, user, account)}, account
+        return {"position": None, "position_unavailable": True, "daily_loss": None, "equity_usd": None}, None
+    # The account's value from this same read, so every figure the page shows agrees with the others.
+    return {
+        "position": _position_fields(service, user, account), "daily_loss": _daily_loss(service, user, account),
+        "equity_usd": str(account.equity.quantize(Decimal("0.01"))),
+    }, account
 
 
 def _read_transfers(db: Any, user_id: int, start_equity: Decimal, since_ms: int, until_ms: int) -> tuple[list[tuple[int, Decimal]], list[tuple[int, Decimal]]]:
@@ -1027,25 +1116,54 @@ def _hold_result(db: Any, user_id: int, start_equity: Decimal, since_ms: int, un
     return str(start_equity * (Decimal(str(marks[-1]["mark"])) / Decimal(str(marks[0]["mark"])) - 1))
 
 
+STOP_REASONS = ("user", "telegram", "chat", "revoked", "grant_lost", "balance_low")
+
+
+def _last_stop(ctx: AppContext, user_id: int) -> Optional[dict[str, Any]]:
+    run = ctx.db.execute("SELECT status, stop_reason, stopped_ms FROM strategy_runs WHERE user_id=? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+    if run is None or run["status"] != "stopped":
+        return None
+    reason = run["stop_reason"] if run["stop_reason"] in STOP_REASONS else "other"
+    return {"reason": reason, "at_ms": run["stopped_ms"]}
+
+
+def _run_end(ctx: AppContext, user_id: int, run: Any) -> tuple[int, bool]:
+    """Where a run's record ends, and whether it was settled after the stop. Active: now. Stopped: when
+    it stopped, unless a trade it left open has closed since (by its stop-loss, its target or the
+    owner): that trade is the run's, so the run ends when the last such trade closed."""
+    if run["status"] == "active":
+        return ctx.clock(), False
+    stopped = run["stopped_ms"]
+    later = ctx.db.execute(
+        "SELECT MAX(closed_ms) AS ms FROM trades WHERE user_id=? AND opened_ms<=? AND closed_ms>?", (user_id, stopped, stopped)
+    ).fetchone()["ms"]
+    return (later, True) if later is not None else (stopped, False)
+
+
 def _performance(ctx: AppContext, user_id: int, live_equity: Optional[Decimal]) -> Optional[dict[str, Any]]:
     """The newest run's result, net of transfers. Only what is on record: nothing is projected."""
     run = ctx.db.execute("SELECT * FROM strategy_runs WHERE user_id=? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
     if run is None:
         return None
     active = run["status"] == "active"
-    until_ms = ctx.clock() if active else run["stopped_ms"]
+    until_ms, settled = _run_end(ctx, user_id, run)
     start = None if run["start_equity"] is None else Decimal(run["start_equity"])
-    end = live_equity if active else (None if run["end_equity"] is None else Decimal(run["end_equity"]))
-    points, transfers = _read_transfers(ctx.db, user_id, start, run["started_ms"], until_ms) if start is not None else ([], [])
+    # Settled after the stop, the account has been flat since that close: its value now, net of any
+    # transfer since (the watcher keeps reading a stopped account), is what the run ended with.
+    live = active or settled
+    end = live_equity if live else (None if run["end_equity"] is None else Decimal(run["end_equity"]))
+    read_until = ctx.clock() if live else until_ms
+    points, transfers = _read_transfers(ctx.db, user_id, start, run["started_ms"], read_until) if start is not None else ([], [])
     moved = sum((amount for _, amount in transfers), Decimal(0))
-    if active and end is not None:
-        points = [*points, (until_ms, end)]
+    if live and end is not None:
+        points = [*points, (read_until, end)]
     short = len(points) < HISTORY_MIN_POINTS or points[-1][0] - points[0][0] < HISTORY_MIN_MS
     trades = ctx.db.execute(
         "SELECT COUNT(*) AS n FROM trades WHERE user_id=? AND closed_ms IS NOT NULL AND closed_ms>=? AND closed_ms<=?", (user_id, run["started_ms"], until_ms)
     ).fetchone()["n"]
     return {
         "active": active,
+        "settled": settled,
         "since_ms": run["started_ms"],
         "until_ms": None if active else until_ms,
         "start_equity": None if start is None else str(start),
@@ -1111,7 +1229,7 @@ def _run_stats(ctx: AppContext, user_id: int, live_equity: Optional[Decimal]) ->
     run = ctx.db.execute("SELECT * FROM strategy_runs WHERE user_id=? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
     if run is None:
         return dict.fromkeys(STAT_KEYS)
-    until_ms = ctx.clock() if run["status"] == "active" else run["stopped_ms"]
+    until_ms, _ = _run_end(ctx, user_id, run)
     rows = _run_trades(ctx, user_id, run["started_ms"], until_ms)
     pnls = [pnl for pnl in (_decimal_or_none(row["pnl_usd"]) for row in rows) if pnl is not None]
     results = [r for r in (result_r(row) for row in rows) if r is not None]
@@ -1159,7 +1277,7 @@ def _closed_by(db: Any, user_id: int, opened_ms: int, closed_ms: int) -> Optiona
     reason = json.loads(row["payload_json"]).get("agent_reason") if row else None
     if not reason:
         return None
-    return "owner" if reason in ("owner", "telegram") else "agent"
+    return "owner" if reason in ("owner", "telegram", "chat") else "agent"
 
 
 def _recent_trades(db: Any, user_id: int) -> list[dict[str, Any]]:
@@ -1182,6 +1300,14 @@ def _recent_trades(db: Any, user_id: int) -> list[dict[str, Any]]:
     return trades
 
 
+def _shared_strategy(ctx: AppContext, chosen: Optional[tuple[str, dict[str, Any]]]) -> Optional[dict[str, Any]]:
+    if not chosen:
+        return None
+    from .strategy_pages import shared_for  # Lazy: that module builds on this one.
+
+    return shared_for(ctx, chosen[0], chosen[1])
+
+
 @router.post("/onboard/agent")
 @_denied
 async def onboard_agent(request: Request, body: SessionIn) -> dict[str, Any]:
@@ -1191,10 +1317,12 @@ async def onboard_agent(request: Request, body: SessionIn) -> dict[str, Any]:
     chosen = _service(request).tuning_for(user.id)
     run = ctx.db.execute("SELECT preset, started_ms, start_equity FROM strategy_runs WHERE user_id=? AND status='active'", (user.id,)).fetchone()
     decisions = ctx.db.execute(
-        "SELECT created_ms, outcome, side, stop_atr, take_profit_atr, reason, code, trigger, snapshot FROM agent_decisions WHERE user_id=? ORDER BY id DESC LIMIT ?",
+        "SELECT id, created_ms, outcome, side, stop_atr, take_profit_atr, reason, code, trigger, snapshot FROM agent_decisions WHERE user_id=? ORDER BY id DESC LIMIT ?",
         (user.id, AGENT_DECISIONS),
     ).fetchall()
+    sealed = receipts.views(ctx.db, user.id, [row["id"] for row in decisions])
     link = ctx.db.execute("SELECT display FROM telegram_links WHERE user_id=?", (user.id,)).fetchone()
+    published = ctx.db.execute("SELECT record_public_ms FROM users WHERE id=?", (user.id,)).fetchone()["record_public_ms"]
     view, account = await _account_view(_service(request), user)
     return {
         "ok": True,
@@ -1204,21 +1332,56 @@ async def onboard_agent(request: Request, body: SessionIn) -> dict[str, Any]:
         # The settings in force, whether the wallet changed any, and the same line it signed.
         "tuning": chosen[1] if chosen else None,
         "custom": bool(chosen) and not tunings.is_default(chosen[0], chosen[1], ctx.settings),
+        # The published strategy these settings are, by name, when one is up (strategy_pages.py).
+        "shared": _shared_strategy(ctx, chosen),
         "settings": tunings.summary(*chosen) if chosen else None,
         "next_run_ms": strategy["next_run_ms"] if strategy else None,
         "now_ms": ctx.clock(),  # the page judges a late decision on this clock, not the viewer's
         "last_checked_ms": decisions[0]["created_ms"] if decisions else None,
         "explorer_tx": _network(ctx)["explorer_tx"],
+        "explorer_api": _network(ctx)["explorer_api"],
         "run": dict(run) if run else None,
+        # Why the newest run stopped, when it has: the owner, Telegram, or the server (balance, access).
+        "stopped": _last_stop(ctx, user.id),
         **view,
         "performance": _performance(ctx, user.id, None if account is None else account.equity),
         "stats": _run_stats(ctx, user.id, None if account is None else account.equity),
         "memory": _agent_memory(ctx, user.id),
-        "decisions": [{**dict(row), "snapshot": _parse_snapshot(row["snapshot"])} for row in decisions],
+        "decisions": [
+            {**{key: row[key] for key in row.keys() if key != "id"}, "snapshot": _parse_snapshot(row["snapshot"]), "receipt": sealed.get(row["id"])}
+            for row in decisions
+        ],
         "trades": _recent_trades(ctx.db, user.id),
         "market": _market_view(ctx),
         "telegram": {"available": ctx.settings.telegram_configured, "linked": link is not None, "display": link["display"] if link else None},
+        # Whether anyone may read this wallet's record, and where (public_record.py).
+        "record": {"public": published is not None, "path": f"/record/{body.eth_address}"},
+        # The rule the owner gave the agent in chat, while it lasts: only with HALO_CHAT_ACTS.
+        **({"guidance": guidance.read(ctx, user.id)} if ctx.settings.chat_acts else {}),
     }
+
+
+class ReceiptsIn(SessionIn):
+    from_seq: int = Field(ge=1)
+    to_seq: int = Field(ge=1)
+
+
+class PublishIn(SessionIn):
+    """`public_record.py`'s request, kept here: `_denied` hands FastAPI this module's names to read a route's types by."""
+
+    public: bool
+
+
+@router.post("/onboard/receipts")
+@_denied
+async def onboard_receipts(request: Request, body: ReceiptsIn) -> JSONResponse:
+    """The owner's decision receipts from `from_seq` to `to_seq`, with the exact bytes each hash is of,
+    so the page can check them itself against the memo read from the chain (receipts.py)."""
+    ctx = _ctx(request)
+    user = _session_user(request, body, "receipts_rate_limiter", RECEIPTS_PER_MIN)
+    if body.to_seq < body.from_seq or body.to_seq - body.from_seq >= receipts.CHAIN_MAX:
+        raise _Deny(400, "BAD_RANGE", limit=f"at most {receipts.CHAIN_MAX}")
+    return JSONResponse({"ok": True, "prefix": receipts.MEMO_PREFIX, "receipts": receipts.chain(ctx.db, user.id, body.from_seq, body.to_seq)}, headers=NO_STORE)
 
 
 @router.post("/onboard/agent/close")
@@ -1255,48 +1418,384 @@ async def onboard_chat_history(request: Request, body: SessionIn) -> JSONRespons
     return JSONResponse({"ok": True, **engine.chat_history(ctx, user.id)}, headers=NO_STORE)
 
 
-async def _read_candles(ctx: AppContext) -> dict[str, Any]:
+async def _read_candles(ctx: AppContext, length: str, source: str = "") -> dict[str, Any]:
     """Never raises: when the chain cannot be read the page draws nothing, and a failure is kept
-    for the same 30 s as a result, so a chain that is down is not asked once per poll either."""
+    for the same 30 s as a result, so a chain that is down is not asked once per poll either.
+    `source="injective"` asks for Injective's own chart instead of the server's usual candles."""
+    period_ms, shown = CANDLE_LENGTHS[length]
     candles: list[list[Any]] = []
     mark: Optional[str] = None
+    native = source == CANDLE_SOURCE_INJECTIVE
     try:
-        rows = await ctx.chain.live_candles_1h(CANDLES_SHOWN)
-        candles = [[row.open_ms, str(row.open), str(row.high), str(row.low), str(row.close)] for row in rows[-CANDLES_SHOWN:]]
+        rows = await (ctx.chain.native_candles(period_ms, shown) if native else ctx.chain.live_candles(period_ms, shown))
+        candles = [candle_row(row) for row in rows[-shown:]]
     except Exception as exc:
         logger.warning("candles for the page could not be read: %s", type(exc).__name__)
     try:
         mark = str((await ctx.chain.snapshot()).mark_price)
     except Exception as exc:
         logger.warning("the mark for the page could not be read: %s", type(exc).__name__)
-    return {"ok": True, "period_ms": CANDLES_PERIOD_MS, "candles": candles, "mark": mark, "as_of_ms": ctx.clock(), "source": getattr(ctx.chain, "candle_source", None)}
+    return {
+        "ok": True,
+        "interval": length,
+        "period_ms": period_ms,
+        "candles": candles,
+        "mark": mark,
+        "as_of_ms": ctx.clock(),
+        **(
+            {"source": CANDLE_SOURCE_INJECTIVE, "source_network": getattr(ctx.chain, "native_candle_network", None)}
+            if native
+            else {"source": getattr(ctx.chain, "candle_source", None)}
+        ),
+    }
 
 
-def _candles_cache(request: Request, ctx: AppContext) -> SharedValue[dict[str, Any]]:
+def _candles_cache(request: Request, ctx: AppContext, length: str, source: str = "") -> SharedValue[dict[str, Any]]:
+    """One cache per candle length and source: four lengths, two sources, so this cannot grow."""
     state = request.app.state
-    cache = getattr(state, "candles_cache", None)
-    if cache is None:
-        cache = state.candles_cache = SharedValue(CANDLES_CACHE_MS, ctx.clock)
-    return cache
+    caches = getattr(state, "candles_caches", None)
+    if caches is None:
+        caches = state.candles_caches = {}
+    key = f"{length}:{source}" if source else length
+    if key not in caches:
+        caches[key] = SharedValue(CANDLES_CACHE_MS, ctx.clock)
+    return caches[key]
 
 
 @router.get("/onboard/candles")
 @_denied
 async def onboard_candles(request: Request) -> dict[str, Any]:
-    """Public market data, the same for everyone. Read once per 30 s, however many pages poll."""
+    """Public market data, the same for everyone. Read once per 30 s and candle length, however many pages poll."""
     ctx = _ctx(request)
     _network(ctx)
     if not _limiter(request, "candles_rate_limiter", CANDLES_PER_MIN).allow(_client_key(request, ctx), ctx.clock()):
         raise rejected(ErrorCode.RATE_LIMITED, limit=f"per_min={CANDLES_PER_MIN}")
-    return await _candles_cache(request, ctx).get(lambda: _read_candles(ctx))
+    length = request.query_params.get("interval", CANDLE_LENGTH_DEFAULT)
+    if length not in CANDLE_LENGTHS:
+        raise _Deny(400, "BAD_INTERVAL")
+    source = request.query_params.get("source", "")
+    if source not in CANDLE_SOURCES:
+        raise _Deny(400, "BAD_SOURCE")
+    return await _candles_cache(request, ctx, length, source).get(lambda: _read_candles(ctx, length, source))
+
+
+def _live_hub(connection: HTTPConnection, ctx: AppContext) -> LiveHub:
+    """One hub per app, made on first use, so an app without a lifespan (the browser test's) works.
+    The app's shutdown closes it (api.py)."""
+    state = connection.app.state
+    hub = getattr(state, "live_hub", None)
+    if hub is None:
+        periods = {name: period_ms for name, (period_ms, _shown) in CANDLE_LENGTHS.items()}
+        hub = state.live_hub = LiveHub(default_upstreams(ctx, periods, CANDLE_SOURCE_INJECTIVE), periods, clock_ms=ctx.clock)
+    return hub
+
+
+def _origin(url: str, *, websocket: bool = False) -> Optional[str]:
+    """`scheme://host[:port]` as a browser writes it in `Origin`: lower case, no default port. With
+    `websocket`, the same origin's ws:// or wss:// form, for the CSP. None when it is not an origin."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme, host = parts.scheme.lower(), parts.hostname
+    if scheme not in ("http", "https") or not host or parts.path not in ("", "/") or parts.query or parts.username is not None:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    default = 443 if scheme == "https" else 80
+    if websocket:
+        scheme = "wss" if scheme == "https" else "ws"
+    return f"{scheme}://{host}" + (f":{port}" if port is not None and port != default else "")
+
+
+def _live_watch(message: dict[str, Any]) -> Optional[tuple[str, str]]:
+    """(source, interval) from `{"watch": {"source": ..., "interval": ...}}`, or None for anything else."""
+    text = message.get("text")
+    if not isinstance(text, str) or len(text) > LIVE_MESSAGE_BYTES or len(text.encode()) > LIVE_MESSAGE_BYTES:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or set(data) != {"watch"}:
+        return None
+    watch = data["watch"]
+    if not isinstance(watch, dict) or set(watch) != {"source", "interval"}:
+        return None
+    source, interval = watch["source"], watch["interval"]
+    if not isinstance(source, str) or source not in CANDLE_SOURCES or not isinstance(interval, str) or interval not in CANDLE_LENGTHS:
+        return None
+    return source, interval
+
+
+async def _serve_live(websocket: WebSocket, hub: LiveHub, viewer: Viewer) -> Optional[int]:
+    """Reads watches and writes the hub's messages until one side ends. The close code to send, if any."""
+    watched = asyncio.Event()
+
+    async def read() -> Optional[int]:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return None
+            watch = _live_watch(message)
+            if watch is None:
+                return CLOSE_POLICY
+            viewer.watch(*watch)
+            watched.set()
+
+    async def write() -> None:
+        while True:
+            await websocket.send_text(json.dumps(await viewer.next(), separators=(",", ":")))
+
+    tasks = {asyncio.create_task(read()), asyncio.create_task(write())}
+    try:
+        done, _ = await asyncio.wait(tasks, timeout=hub.watch_deadline_s, return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            if not watched.is_set():
+                return CLOSE_POLICY
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            error = task.exception()
+            if isinstance(error, LiveClosed):
+                return CLOSE_GOING_AWAY
+            if error is None and task.result() is not None:
+                return task.result()
+        return None  # the client left, or a send failed because it had
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@router.websocket("/onboard/live")
+async def onboard_live(websocket: WebSocket) -> None:
+    """The chart's newest bar, pushed: public market data, the same for everyone. The page sends
+    `{"watch": {"source": "" | "injective", "interval": "15m" | "1h" | "4h" | "1d"}}` and gets
+    `{"type": "state", ...}` and `{"type": "bar", ...}` messages (live.py). A page from another
+    site is refused before the handshake completes; every other refusal is a close code after it."""
+    ctx = _ctx(websocket)
+    origin = websocket.headers.get("origin")
+    if origin is not None and (_origin(origin) is None or _origin(origin) != _origin(ctx.settings.public_base_url)):
+        await websocket.close(code=CLOSE_POLICY)
+        return
+    try:
+        _network(ctx)
+    except _Deny:
+        await websocket.accept()
+        await websocket.close(code=CLOSE_POLICY)
+        return
+    hub = _live_hub(websocket, ctx)
+    client = _client_key(websocket, ctx)
+    if not hub.admit(client):
+        await websocket.accept()
+        await websocket.close(code=CLOSE_TRY_LATER)
+        return
+    code: Optional[int] = None
+    try:
+        viewer = hub.viewer()
+        try:
+            await websocket.accept()
+            code = await _serve_live(websocket, hub, viewer)
+        finally:
+            viewer.close()
+    except LiveClosed:
+        code = CLOSE_GOING_AWAY
+    finally:
+        hub.leave(client)
+    if code is not None:
+        try:
+            await websocket.close(code=code)
+        except Exception:  # the client is already gone
+            pass
+
+
+class BacktestIn(_Strict):
+    preset: str = Field(max_length=32)
+    tuning: Optional[dict[str, Any]] = None  # checked against the menus like a signed one; empty is the preset as designed
+    days: int = 30
+    equity: Optional[str] = Field(default=None, max_length=16)
+
+
+async def _backtest_history(ctx: AppContext, days: int, start_ms: int, end_ms: int) -> backtest.History:
+    """Binance BTCUSDT futures candles and settled funding: from the market database when it is set and
+    complete (with 1-minute bars, the Fed calendar and measured costs), else from Binance's API."""
+    from .chain.reference import ReferenceCandles, symbol_for  # Lazy: only a replay needs the history reads.
+
+    symbol = symbol_for(ctx.settings.market_ticker)
+    if ctx.settings.marketdb_read_url:
+        from .marketdb import history as stored
+
+        try:
+            return await stored.load(ctx.settings.marketdb_read_url, symbol, start_ms, end_ms, backtest.warmup_start(start_ms))
+        except stored.Unavailable as exc:
+            logger.warning("backtest reads Binance's API: the market database %s", exc)
+    reader = ReferenceCandles(symbol)
+    hourly = await reader.history(backtest.HOUR_MS, backtest.warmup_start(start_ms), end_ms)
+    quarters = await reader.history(backtest.QUARTER_MS, start_ms, end_ms)
+    funding = await reader.funding(start_ms - backtest.DAY_MS, end_ms)
+    return backtest.History(hourly, quarters, funding, None)
+
+
+def _fomc_known(ctx: AppContext) -> Optional[list[int]]:
+    """Every meeting time the desk's calendar listed, past and coming, or None before it has read one."""
+    row = ctx.db.execute("SELECT payload FROM market_intel WHERE market=? AND kind='fomc'", (ctx.settings.market_ticker,)).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row["payload"])
+    except ValueError:
+        return None
+    times = [when for when in (*payload.get("recent", []), *payload.get("events", [])) if isinstance(when, int) and not isinstance(when, bool)]
+    return sorted(set(times)) or None
+
+
+def _backtest_cache(request: Request) -> dict[Any, tuple[int, Any]]:
+    state = request.app.state
+    cache = getattr(state, "backtest_cache", None)
+    if cache is None:
+        cache = state.backtest_cache = {}
+    return cache
+
+
+def _remember(cache: dict[Any, tuple[int, Any]], key: Any, value: Any, now: int) -> None:
+    cache[key] = (now, value)
+    while len(cache) > BACKTEST_RESULTS_KEPT:  # the oldest go first; the history entries are few
+        cache.pop(min(cache, key=lambda name: cache[name][0]))
+
+
+async def _market_history(request: Request, ctx: AppContext, days: int, end: int, now: int) -> tuple[backtest.History, Any]:
+    """The `days` before `end` with the look-ups made from them, read again at most every
+    BACKTEST_HISTORY_MS. Called with the replay lock held."""
+    cache = _backtest_cache(request)
+    history_key = ("history", days, end)
+    stored = cache.get(history_key)
+    if stored is not None and now - stored[0] < BACKTEST_HISTORY_MS:
+        return stored[1]
+    loader = getattr(request.app.state, "backtest_history", None) or _backtest_history
+    try:
+        history = await loader(ctx, days, end - days * backtest.DAY_MS, end)
+    except ChainUnavailable:
+        raise _Deny(503, "BACKTEST_UNAVAILABLE") from None
+    history = dataclasses.replace(history, digest=backtest.content_digest(history))
+    for name in [name for name in cache if name[0] == "history" and name[2] != end]:
+        cache.pop(name)  # an hour that has passed: with its minutes, the largest thing kept here
+    market = backtest.prepare(history)  # its features serve every preset and setting on this history
+    _remember(cache, history_key, (history, market), now)
+    return history, market
+
+
+async def replay(request: Request, ctx: AppContext, preset: str, chosen: dict[str, Any], *, days: int, start: int, end: int, equity: Decimal) -> dict[str, Any]:
+    """A rules-only replay from `start` to `end` on the history of the `days` before `end`, which
+    holds `start`. One answer per question is kept for BACKTEST_RESULT_MS, and one replay runs at a time."""
+    now = ctx.clock()
+    cache = _backtest_cache(request)
+    key = ("result", preset, tunings.digest(preset, chosen), days, start, str(equity), end)
+    held = cache.get(key)
+    if held is not None and now - held[0] < BACKTEST_RESULT_MS:
+        return held[1]
+    lock = getattr(request.app.state, "backtest_lock", None)
+    if lock is None:
+        lock = request.app.state.backtest_lock = asyncio.Lock()
+    async with lock:  # one replay at a time: the rest wait, then usually find their answer cached
+        held = cache.get(key)
+        if held is not None and now - held[0] < BACKTEST_RESULT_MS:
+            return held[1]
+        history, market = await _market_history(request, ctx, days, end, now)
+        if history.fomc is None:  # the API has no calendar: the desk's, as it stands now
+            history = dataclasses.replace(history, fomc=_fomc_known(ctx))
+        try:
+            info = await ctx.chain.market()
+        except ChainUnavailable:
+            raise _Deny(503, "BACKTEST_UNAVAILABLE") from None
+        costs = backtest.Costs.measured(info.taker_fee, history.book) if history.book is not None else backtest.Costs(info.taker_fee)
+        risk = tunings.risk_of(chosen, ctx.settings.risk)
+        result = await asyncio.to_thread(
+            backtest.run, preset, chosen, history, start_ms=start, end_ms=end, equity=equity, info=info, risk=risk, costs=costs, market=market
+        )
+        answer = {
+            "ok": True,
+            "preset": preset,
+            "tuning": chosen,
+            "days": days,
+            **result,
+            "assumptions": {
+                "rules_only": True,
+                "prices": "Binance BTCUSDT futures",
+                "exits": "1-minute bars" if history.minutes is not None else "15-minute bars",
+                "taker_fee_bps": float(info.taker_fee * 10_000),
+                "spread_bps": float(costs.spread_bps),
+                "slippage_bps": float(costs.slippage_bps),
+                "costs": "measured" if costs.book is not None else "assumed",
+                "book": None if costs.book is None else {
+                    "venue": "Injective mainnet",
+                    "from_ms": costs.book.from_ms,
+                    "to_ms": costs.book.to_ms,
+                    "samples": costs.book.samples,
+                    "largest_size_usd": float(costs.book.moves[-1][0]),
+                },
+                "funding": "Binance settled funding",
+                "fomc_calendar": history.fomc is not None,
+                "event_risk": False,  # the news analyst keeps no past record
+            },
+            # Where the data came from and a version naming it: the same version and settings, the same replay.
+            "data": {"source": history.source, "version": backtest.data_version(history, costs)},
+            # The hourly bars it was tested on, from two days before the period to its end, for the
+            # page's replay: the rows `/onboard/candles` sends. About 2,200 for 90 days.
+            "bar_ms": backtest.HOUR_MS,
+            "bars": [candle_row(candle) for candle in history.hourly if start - BACKTEST_REPLAY_LEAD_MS <= candle.open_ms < end],
+            "as_of_ms": now,
+        }
+        _remember(cache, key, answer, now)
+    return answer
+
+
+def replay_equity(text: Optional[str]) -> Decimal:
+    """The start size a replay may use: 100 USDC unless asked, and inside BACKTEST_EQUITY."""
+    try:
+        equity = Decimal(text) if text is not None else Decimal(100)
+    except InvalidOperation:
+        raise _Deny(400, "BAD_EQUITY") from None
+    if not equity.is_finite() or not BACKTEST_EQUITY[0] <= equity <= BACKTEST_EQUITY[1]:
+        raise _Deny(400, "BAD_EQUITY", limit=f"{BACKTEST_EQUITY[0]}..{BACKTEST_EQUITY[1]}")
+    return equity
+
+
+@router.post("/onboard/backtest")
+@_denied
+async def onboard_backtest(request: Request, body: BacktestIn) -> JSONResponse:
+    """A replay of a preset's rules with these settings over the last 7, 30 or 90 days. Public: it
+    reads market data and the published rules only, and nothing about any wallet."""
+    ctx = _ctx(request)
+    _network(ctx)
+    if not _limiter(request, "backtest_rate_limiter", BACKTEST_PER_MIN).allow(_client_key(request, ctx), ctx.clock()):
+        raise rejected(ErrorCode.RATE_LIMITED, limit=f"per_min={BACKTEST_PER_MIN}")
+    if body.preset not in PRESETS:
+        raise _Deny(400, "BAD_PRESET")
+    if body.days not in backtest.DAYS:
+        raise _Deny(400, "BAD_DAYS", limit="7|30|90")
+    equity = replay_equity(body.equity)
+    try:
+        chosen = tunings.normalize(body.preset, body.tuning, ctx.settings) if body.tuning is not None else tunings.defaults(body.preset, ctx.settings)
+    except tunings.TuningError as error:
+        raise _Deny(400, "BAD_TUNING", limit=str(error)) from None
+    start, end = backtest.window_for(body.days, ctx.clock())
+    answer = await replay(request, ctx, body.preset, chosen, days=body.days, start=start, end=end, equity=equity)
+    return JSONResponse(answer, headers=NO_STORE)
+
+
+# Live2D's Cubism Core is WebAssembly: compiling it needs this, and only when the server offers the player.
+LIVE2D_SCRIPT = " 'wasm-unsafe-eval'"
 
 
 def _security_headers(ctx: AppContext) -> dict[str, str]:
     info = NETWORKS.get(ctx.settings.network, NETWORKS["testnet"])
-    connect = " ".join(("'self'", *info["connect_hosts"]))
+    # The live stream's own origin too: older browsers do not count ws:// or wss:// as 'self'.
+    live_origin = _origin(ctx.settings.public_base_url, websocket=True)
+    connect = " ".join(("'self'", *((live_origin,) if live_origin else ()), *info["connect_hosts"]))
     headers = {
         "Content-Security-Policy": (
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            f"default-src 'self'; script-src 'self'{LIVE2D_SCRIPT if ctx.settings.live2d_vendor_dir else ''}; style-src 'self'; img-src 'self' data:; "
             "font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
             f"form-action 'self'; connect-src {connect}"
         ),
@@ -1325,11 +1824,35 @@ async def demo_page(request: Request) -> Response:
     return page_response(_ctx(request), "index.html")
 
 
+# Text assets go out gzipped to a browser that takes it: the page's script is over a megabyte raw.
+# Each name carries its content's hash, so a file is compressed once and kept, keyed by its size and
+# time as well in case a build is copied over the same name.
+GZIP_SUFFIXES = {".js", ".css", ".svg", ".json", ".txt"}
+GZIP_MIN_BYTES = 1024
+_gzipped: dict[tuple[str, int, int], bytes] = {}
+
+
+def _gzipped_bytes(target: Path) -> bytes:
+    stat = target.stat()
+    key = (str(target), stat.st_size, stat.st_mtime_ns)
+    data = _gzipped.get(key)
+    if data is None:
+        data = gzip.compress(target.read_bytes(), compresslevel=9, mtime=0)
+        _gzipped[key] = data
+    return data
+
+
 @router.get("/assets/{asset_path:path}", include_in_schema=False)
-async def asset(asset_path: str) -> Response:
+async def asset(request: Request, asset_path: str) -> Response:
     root = (STATIC_DIR / "assets").resolve()
     target = (root / asset_path).resolve()
     if not target.is_relative_to(root) or not target.is_file():
         return JSONResponse({"ok": False, "code": "NOT_FOUND", "limit": None}, status_code=404)
     media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-    return FileResponse(target, media_type=media_type, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+    if target.suffix in GZIP_SUFFIXES:
+        headers["Vary"] = "Accept-Encoding"
+        takes = "gzip" in request.headers.get("accept-encoding", "").lower()
+        if takes and target.stat().st_size >= GZIP_MIN_BYTES:
+            return Response(_gzipped_bytes(target), media_type=media_type, headers={**headers, "Content-Encoding": "gzip"})
+    return FileResponse(target, media_type=media_type, headers=headers)

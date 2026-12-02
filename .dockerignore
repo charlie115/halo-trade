@@ -12,3 +12,8 @@
 **/*.pyc
 **/testnet_wallets.json
 **/.public
+**/characters/*/src/raw
+**/characters/*/src/logs
+**/characters/*/src/cand
+**/characters/*/src/live2d/raw
+**/characters/*/src/live2d/out

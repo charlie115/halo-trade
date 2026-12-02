@@ -24,7 +24,7 @@ DAY_MS = 86_400_000
 # The cap must cover hidden reasoning as well as the answer: a reasoning model given a small cap
 # spends all of it thinking and returns 200 OK with empty content.
 MAX_TOKENS = 4000
-Lane = Literal["decision", "chat", "research", "reflect", "analyst"]
+Lane = Literal["decision", "chat", "research", "reflect", "analyst", "studio"]
 # `llm_usage` is keyed by (day, user, lane) and `user_id` cannot be null. A lane with no wallet books here.
 SERVICE_USER_ID = 0
 
@@ -150,6 +150,8 @@ def _lane_budget_left(conn: Any, settings: Settings, day: int, user_id: int, lan
         return total < settings.reflect_daily_calls and calls < settings.reflect_user_daily_calls
     if lane == "analyst":
         return total < settings.analyst_daily_calls
+    if lane == "studio":  # booked under SERVICE_USER_ID: its wallets have no row; studio.py counts their messages
+        return total < settings.studio_daily_calls
     return (
         total < settings.chat_global_daily_calls
         and calls < settings.chat_daily_limit * settings.chat_max_steps

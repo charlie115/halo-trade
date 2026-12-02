@@ -47,6 +47,9 @@ class Settings:
     market_ticker: str = field(default_factory=lambda: os.environ.get("HALO_MARKET_TICKER", "BTC/USDC PERP"))
     grantee_key_path: str = field(default_factory=lambda: os.environ.get("HALO_GRANTEE_KEY_PATH", ""))
     alert_webhook: str = field(default_factory=lambda: os.environ.get("HALO_ALERT_WEBHOOK", ""))
+    # Operator alerts in a Telegram chat, through the service's own bot (needs the bot token). The
+    # chat's number is what the bot answers to /chatid there.
+    alert_telegram_chat: str = field(default_factory=lambda: os.environ.get("HALO_ALERT_TELEGRAM_CHAT", ""))
     public_base_url: str = field(default_factory=lambda: os.environ.get("HALO_PUBLIC_BASE_URL", "http://127.0.0.1:18080"))
     trusted_proxy: str = field(default_factory=lambda: os.environ.get("HALO_TRUSTED_PROXY", ""))  # comma-separated IPs/CIDRs; empty = none
     max_users: int = field(default_factory=lambda: _int("HALO_MAX_USERS", 20))
@@ -79,6 +82,19 @@ class Settings:
     max_skip_s: int = field(default_factory=lambda: _int("HALO_MAX_SKIP_S", 3600))
     # The market desk: one shared loop over public market data and headlines. HALO_DESK_ENABLED=0 turns it off.
     desk_enabled: bool = field(default_factory=lambda: os.environ.get("HALO_DESK_ENABLED", "1") != "0")
+    # Market history for backtests, kept apart from the live database. Empty: nothing is recorded.
+    archive_dir: str = field(default_factory=lambda: os.environ.get("HALO_ARCHIVE_DIR", ""))
+    # Where the app-backup service writes its copies (backup.py). Set, the watcher alerts when the
+    # newest copy is older than a few hours. Empty: no copies are expected, and nothing is checked.
+    app_backup_dir: str = field(default_factory=lambda: os.environ.get("HALO_APP_BACKUP_DIR", ""))
+    # The market database, read-only role, for backtests (docs/RUNBOOK.md 9d). Empty: backtests read Binance.
+    marketdb_read_url: str = field(default_factory=lambda: os.environ.get("HALO_MARKETDB_READ_URL", ""), repr=False)
+    # The backtest lab's screens (docs/RUNBOOK.md 9f): the wallets that may sign in, comma-separated
+    # 0x addresses, and the role that may queue and cancel studies and nothing else. Either empty: no lab.
+    lab_operators: str = field(default_factory=lambda: os.environ.get("HALO_LAB_OPERATORS", ""))
+    marketdb_lab_submit_url: str = field(default_factory=lambda: os.environ.get("HALO_MARKETDB_LAB_SUBMIT_URL", ""), repr=False)
+    archive_book_s: int = field(default_factory=lambda: _int("HALO_ARCHIVE_BOOK_S", 5))
+    archive_min_free_mb: int = field(default_factory=lambda: _int("HALO_ARCHIVE_MIN_FREE_MB", 2048))
     # Each of these lanes has its own pools, so none of them can spend a decision's budget.
     research_daily_calls: int = field(default_factory=lambda: _int("HALO_RESEARCH_DAILY_CALLS", 6000))
     research_user_daily_calls: int = field(default_factory=lambda: _int("HALO_RESEARCH_USER_DAILY_CALLS", 300))
@@ -94,6 +110,27 @@ class Settings:
     # The chat lane's own pools: chat can never spend a decision's budget.
     chat_global_daily_calls: int = field(default_factory=lambda: _int("HALO_CHAT_GLOBAL_DAILY_CALLS", 600))
     chat_user_daily_tokens: int = field(default_factory=lambda: _int("HALO_CHAT_USER_DAILY_TOKENS", 300000))
+    # Making a strategy by talking (studio.py): every wallet's calls together, a day. Each wallet also
+    # has chat_daily_limit messages a day there.
+    studio_daily_calls: int = field(default_factory=lambda: _int("HALO_STUDIO_DAILY_CALLS", 600))
+    # HALO_CHAT_ACTS=on: the dashboard's chat acts on what the owner says, at once and with no wallet
+    # signature (open, close, stop, start, change settings, a rule for the agent's own trading), and
+    # the decision lane reads that rule. For demonstrations on the test network: refused on mainnet.
+    chat_acts: bool = field(default_factory=lambda: os.environ.get("HALO_CHAT_ACTS", "") == "on")
+    # The agent's face and voice in the chat panel. HALO_VOICE=on with a key speaks and hears through
+    # ElevenLabs; anything else gives the same replies and lines as text. Voice ids are named by each
+    # character's own file (characters/<id>/character.json), e.g. HALO_VOICE_ID_MIO.
+    voice_on: bool = field(default_factory=lambda: os.environ.get("HALO_VOICE", "") == "on")
+    elevenlabs_api_key: str = field(default_factory=lambda: os.environ.get("HALO_ELEVENLABS_API_KEY", ""), repr=False)
+    voice_model: str = field(default_factory=lambda: os.environ.get("HALO_VOICE_MODEL", "eleven_flash_v2_5"))
+    voice_daily_chars: int = field(default_factory=lambda: _int("HALO_VOICE_DAILY_CHARS", 20000))  # all speech, UTC day
+    voice_per_min: int = field(default_factory=lambda: _int("HALO_VOICE_PER_MIN", 12))  # lines per client per minute
+    voice_daily_hears: int = field(default_factory=lambda: _int("HALO_VOICE_DAILY_HEARS", 400))  # spoken questions turned to text, all owners, UTC day
+    characters_dir: str = field(default_factory=lambda: os.environ.get("HALO_CHARACTERS_DIR", ""))  # empty: the repository's characters/
+    # A folder holding Live2D's Cubism Core and Web Framework (vendor/live2dcubismcore@6.0.1/,
+    # vendor/cubism-framework@5-r.5/), served at /vendor/. Empty: no Live2D player. Live2D's files are
+    # not in the repository: their licence allows development, and publishing needs a release licence.
+    live2d_vendor_dir: str = field(default_factory=lambda: os.environ.get("HALO_LIVE2D_VENDOR_DIR", ""))
     risk: Risk = field(default_factory=Risk)
 
     @property

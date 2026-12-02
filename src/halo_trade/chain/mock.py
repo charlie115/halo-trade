@@ -11,7 +11,7 @@ Model, in order, per block (`advance_block`):
 
 Test controls: `advance_block`, `set_book_depth`, `inject`, `go_down`, `fail_calls`,
 `freeze_market_data`, `set_market_as_of`, `set_read_lag`, `set_grantee_balance`, `arm_crash`, `throttle_calls`,
-plus the `signed_log`, `broadcast_log` and `included` logs.
+plus the `signed_log`, `broadcast_log`, `included` and `fills` logs.
 """
 from __future__ import annotations
 
@@ -25,12 +25,15 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from enum import Enum
 from typing import Callable, Optional, Sequence
 
+from .base import fill_quiet_bars
 from .base import (
     CODE_DUPLICATE_CID,
     Account,
     Candle,
     ChainThrottled,
     ChainUnavailable,
+    ChartCandle,
+    Fill,
     GrantStatus,
     MarketInfo,
     MarketSnapshot,
@@ -46,6 +49,21 @@ from .base import (
 
 HOUR_MS = 3_600_000
 QUARTER_MS = 900_000
+MAX_MEMO_CHARS = 256  # what the chain takes in a memo
+
+
+def _fold(candles: Sequence[Candle], period_ms: int) -> list[Candle]:
+    """Hourly candles as longer ones, on UTC boundaries, oldest first."""
+    folded: list[Candle] = []
+    for candle in candles:
+        open_ms = candle.open_ms - candle.open_ms % period_ms
+        if folded and folded[-1].open_ms == open_ms:
+            last = folded[-1]
+            folded[-1] = Candle(open_ms, last.open, max(last.high, candle.high), min(last.low, candle.low), candle.close)
+        else:
+            folded.append(Candle(open_ms, candle.open, candle.high, candle.low, candle.close))
+    return folded
+
 
 CODE_UNAUTHORIZED = 4
 CODE_INVALID_PRICE = 16
@@ -210,6 +228,7 @@ class MockChain:
 
         # Logs tests assert against.
         self.signed_log: list[SignedTx] = []
+        self.fills: list[Fill] = []  # every execution, oldest first, as the indexer would list them
         self.broadcast_log: list[str] = []
         self.included: dict[str, TxResult] = {}
         self.triggered: list[tuple[RestingOrder, bool]] = []  # (order, executed)
@@ -546,11 +565,15 @@ class MockChain:
         margin = order.margin * fill / order.quantity if not order.reduce_only else Decimal(0)
         if not order.reduce_only and margin > self._available(sub):
             return False
-        self._apply_fill(sub, order.side, fill, price, margin)
+        fee, realized = self._apply_fill(sub, order.side, fill, price, margin)
+        self.fills.append(Fill(sub.subaccount_id, order.cid, realized, fee, self._clock()))
         return True
 
-    def _apply_fill(self, sub: _Sub, side: Side, quantity: Decimal, price: Decimal, margin: Decimal) -> None:
-        sub.deposits -= quantity * price * self.market_info.taker_fee
+    def _apply_fill(self, sub: _Sub, side: Side, quantity: Decimal, price: Decimal, margin: Decimal) -> tuple[Decimal, Decimal]:
+        """Returns the fee charged and the profit realised by the part of a position this closed."""
+        fee = quantity * price * self.market_info.taker_fee
+        realized = Decimal(0)
+        sub.deposits -= fee
         position = sub.position
         if position is None:
             sub.position = _Position(side, quantity, price, margin)
@@ -562,12 +585,14 @@ class MockChain:
         else:
             closed = min(position.quantity, quantity)
             direction = Decimal(1) if position.side is Side.LONG else Decimal(-1)
-            sub.deposits += (price - position.entry_price) * closed * direction
+            realized = (price - position.entry_price) * closed * direction
+            sub.deposits += realized
             released = position.margin * closed / position.quantity
             position.margin -= released
             position.quantity -= closed
             if position.quantity == 0:
                 sub.position = None
+        return fee, realized
 
     def _available(self, sub: _Sub) -> Decimal:
         if sub.available_override is not None:
@@ -614,6 +639,55 @@ class MockChain:
         self._before("live_candles_1h")
         return self._hourly(limit)
 
+    async def live_candles(self, period_ms: int, limit: int) -> list[Candle]:
+        """The page's chart: each candle length it offers, with a volume to draw."""
+        if period_ms == HOUR_MS:
+            rows = await self.live_candles_1h(limit)
+        elif period_ms == QUARTER_MS:
+            self._before("live_candles")
+            rows = self._quarters(limit)
+        elif period_ms < QUARTER_MS and QUARTER_MS % period_ms == 0:
+            self._before("live_candles")
+            rows = self._fine(period_ms, limit)
+        elif period_ms > HOUR_MS and period_ms % HOUR_MS == 0:
+            self._before("live_candles")
+            rows = _fold(self._hourly(limit * (period_ms // HOUR_MS)), period_ms)[-limit:]
+        else:
+            raise ChainUnavailable("no such candle length")
+        return [
+            ChartCandle(row.open_ms, row.open, row.high, row.low, row.close, (row.high - row.low) / 100 + 1)
+            for row in rows
+        ]
+
+    native_candle_network = "mainnet"
+
+    async def native_book(self) -> dict:
+        """The market archive's read, from the mock's own book."""
+        self._before("native_book")
+        now = self._clock()
+        depth = {"bid": str(self.bid_depth_usd), "ask": str(self.ask_depth_usd)}
+        return {
+            "network": "mainnet",
+            "event_ms": now,
+            "height": self.height,
+            "market_id": self.market_info.market_id,
+            "mark": str(self.mark),
+            "best_bid": str(self.best_bid),
+            "best_ask": str(self.best_ask),
+            "funding_rate": str(self.funding_rate),
+            "depth_usd": {"10bps": depth, "50bps": depth, "100bps": depth},
+            "bids": [[str(self.best_bid), "1"]],
+            "asks": [[str(self.best_ask), "1"]],
+        }
+
+    async def native_candles(self, period_ms: int, limit: int) -> list[Candle]:
+        """Injective's own chart, as a quiet market shows it: the same prices with every fifth bar
+        missing, filled flat the way the real reader fills them."""
+        self._before("native_candles")
+        rows = await self.live_candles(period_ms, limit)
+        kept = [row for index, row in enumerate(rows) if index % 5 != 2 or index == len(rows) - 1]
+        return fill_quiet_bars(kept, period_ms, self._clock(), limit)
+
     def _hourly(self, limit: int) -> list[Candle]:
         """A list from `set_candles` is served up to the mock's clock, like a real chart."""
         now = self._clock()
@@ -629,11 +703,20 @@ class MockChain:
 
     async def candles_15m(self, limit: int) -> list[Candle]:
         self._before("candles_15m")
+        return self._quarters(limit)
+
+    def _quarters(self, limit: int) -> list[Candle]:
         if self._candles_15m is not None:
             return list(self._candles_15m)[-limit:]
         bar_start = self._clock() - self._clock() % QUARTER_MS
         half = self.candle_range / 4
         return [Candle(bar_start - (index - 1) * QUARTER_MS, self.mark, self.mark + half, self.mark - half, self.mark) for index in range(limit, 0, -1)]
+
+    def _fine(self, period_ms: int, limit: int) -> list[Candle]:
+        """Bars shorter than a quarter (the chart's 1m and 5m): flat at the mark, a narrow range."""
+        bar_start = self._clock() - self._clock() % period_ms
+        half = self.candle_range / 8
+        return [Candle(bar_start - (index - 1) * period_ms, self.mark, self.mark + half, self.mark - half, self.mark) for index in range(limit, 0, -1)]
 
     def _sub_or_new(self, granter: str, subaccount_id: str) -> _Sub:
         """Unknown accounts read as empty (a real chain has every subaccount, empty or not)."""
@@ -691,8 +774,11 @@ class MockChain:
         subaccount_id: str,
         orders: Sequence[OrderRequest],
         cancels: Sequence[RestingOrder] = (),
+        memo: str = "",
     ) -> SignedTx:
         self._before("build_and_sign")
+        if len(memo) > MAX_MEMO_CHARS:
+            raise ValueError("memo too long")
         if not orders and not cancels:
             raise ValueError("empty tx")
         if subaccount_id not in self._subs:
@@ -710,10 +796,11 @@ class MockChain:
             "timeout_height": timeout_height,
             "orders": [_order_json(o) for o in orders],
             "cancels": [o.order_hash for o in cancels],
+            "memo": memo,
         }
         tx_bytes = json.dumps(body, sort_keys=True).encode()
         tx_hash = hashlib.sha256(tx_bytes).hexdigest().upper()
-        signed = SignedTx(tx_hash, tx_bytes, self.signer, sequence, timeout_height)
+        signed = SignedTx(tx_hash, tx_bytes, self.signer, sequence, timeout_height, memo)
         self._signed[tx_hash] = _SignedEntry(signed, subaccount_id, tuple(orders), tuple(cancels), bad_sequence)
         self.signed_log.append(signed)
         self._after("build_and_sign")

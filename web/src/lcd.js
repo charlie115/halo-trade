@@ -27,6 +27,15 @@ export async function fetchLatestHeight(rest) {
   return BigInt(body.block.header.height);
 }
 
+// The newest block's height and time. A node that answers with an old block time means the chain has
+// stopped making blocks. The time is RFC 3339 with up to nine fraction digits: cut to milliseconds.
+export async function fetchLatestBlock(rest) {
+  const body = await getJson(`${rest}/cosmos/base/tendermint/v1beta1/blocks/latest`);
+  const header = body.block.header;
+  const text = typeof header.time === "string" ? header.time.replace(/(\.\d{3})\d+/, "$1") : null;
+  return { height: BigInt(header.height), timeMs: text ? Date.parse(text) : NaN };
+}
+
 export async function fetchBaseFee(rest) {
   try {
     const body = await getJson(`${rest}/injective/txfees/v1beta1/cur_eip_base_fee`);

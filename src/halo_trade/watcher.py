@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Awaitable, Callable, Optional
 
-from . import alerts, limits
+from . import alerts, backup, limits
 from .chain.base import Account, ChainUnavailable, Side
 from .config import WINDOW_MS
 from .service import DAY_MS, PRE_PROTECT_STAGES, Intent, Service, User, live_stop, window_of
@@ -32,6 +32,8 @@ PURGE_AGE_MS = 7 * DAY_MS
 PURGE_LAST_KEY = "watcher_last_purge_ms"  # persisted, so a restart loop cannot purge more often
 GRANT_WARN_LEFT_MS = 3 * DAY_MS
 THROTTLE_ALERT_MS = 3_600_000  # one alert per hour while a node keeps refusing us
+APP_BACKUP_CHECK_MS = 600_000
+APP_BACKUP_STALE_MS = 3 * 3_600_000  # copies are hourly: two missed in a row is not yet news
 BEAT_DURING_TICK_S = 15.0  # a long tick over many wallets is progress, not a stalled watcher
 TERMINAL_STAGES = ("closed", "rejected", "failed", "flattened")
 
@@ -54,6 +56,8 @@ class Watcher:
         self.ctx = service.ctx
         self.user_budget_s = user_budget_s
         self._gas_checked_ms: Optional[int] = None
+        self._backup_checked_ms: Optional[int] = None
+        self._backup_watch_since_ms: Optional[int] = None  # a server just started may predate its first copy
         self._tick_ms = 0  # one time for the whole tick, so "about once a minute" does not drift
         self._next_flat_poll_ms: dict[int, int] = {}
         self._holding: set[int] = set()  # the last read showed a position
@@ -90,7 +94,9 @@ class Watcher:
             except TimeoutError:
                 pass
             try:
-                await alerts.check_watcher_heartbeat(self.ctx)
+                # The watcher sends alerts on its own tick, so a stuck one would never send this one.
+                if await alerts.check_watcher_heartbeat(self.ctx):
+                    await alerts.flush(self.ctx)
             except Exception:
                 logger.exception("watcher watchdog check failed")
 
@@ -108,6 +114,7 @@ class Watcher:
         await self._for_each(users, self._snapshot_equity, limit_s)
         await self._guard(self._alert_throttled())
         await self._guard(self._purge_old_rows())
+        await self._guard(self._check_app_backup())
         await self._heartbeat()
         await self._guard(alerts.check_watcher_heartbeat(self.ctx))
         await self._guard(alerts.flush(self.ctx))
@@ -339,6 +346,23 @@ class Watcher:
                 detail=f"inj={balance}", dedupe_key=f"grantee_low_gas:{now // DAY_MS}",
             )
 
+    async def _check_app_backup(self) -> None:
+        folder = self.ctx.settings.app_backup_dir
+        now = self._tick_ms
+        if not folder or (self._backup_checked_ms is not None and now - self._backup_checked_ms < APP_BACKUP_CHECK_MS):
+            return
+        self._backup_checked_ms = now
+        if self._backup_watch_since_ms is None:
+            self._backup_watch_since_ms = now
+        last = backup.read_last(folder)
+        since = last["finished_ms"] if last else self._backup_watch_since_ms
+        if now - since < APP_BACKUP_STALE_MS:
+            return
+        detail = f"age_h={(now - since) // 3_600_000}" if last else "none"
+        await alerts.raise_alert(
+            self.ctx, level="warning", kind="app_backup_stale", detail=detail, dedupe_key=f"app_backup_stale:{now // DAY_MS}",
+        )
+
     async def _check_grant(self, user: User, account: Account) -> None:
         row = self.conn.execute("SELECT grant_checked_ms FROM users WHERE id=?", (user.id,)).fetchone()
         now = self._tick_ms
@@ -364,7 +388,9 @@ class Watcher:
 
     # ------------------------------------------------------------------ retention
     async def _purge_old_rows(self) -> None:
-        """Drop observations and spent tickets past the retention age, at most once an hour."""
+        """Drop observations, spent tickets and chat messages past the retention age, at most once an
+        hour. Chat messages are here, not with the Telegram worker, because the dashboard's chat keeps
+        them too and runs with no bot configured."""
         now = self.ctx.clock()
         last = self.service._kv_get(PURGE_LAST_KEY)
         if last is not None and now - int(last) < PURGE_INTERVAL_MS:
@@ -374,6 +400,8 @@ class Watcher:
             with transaction(self.conn) as conn:
                 conn.execute("DELETE FROM observations WHERE created_ms<?", (cutoff,))
                 conn.execute("DELETE FROM tickets WHERE created_ms<? AND (used_ms IS NOT NULL OR expires_ms<=?)", (cutoff, now))
+                conn.execute("DELETE FROM chat_turns WHERE created_ms<?", (cutoff,))
+                conn.execute("DELETE FROM chat_events WHERE created_ms<?", (cutoff,))
         await self.service._kv_set(PURGE_LAST_KEY, str(now))
 
     # ------------------------------------------------------------------ equity

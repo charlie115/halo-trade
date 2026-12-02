@@ -15,11 +15,30 @@ services:
     environment:
       HALO_CHAIN_BACKEND: ${HALO_CHAIN_BACKEND:-mock}
       HALO_DB_PATH: /data/halo.sqlite
+      # Market history for backtests, on its own volume so a full archive never stops trading.
+      HALO_ARCHIVE_DIR: ${HALO_ARCHIVE_DIR:-/archive}
+      # Read-only: the watcher alerts when the newest copy there gets old.
+      HALO_APP_BACKUP_DIR: /app-backup
     env_file:
       - path: .env
         required: false
-    volumes: [halo-data:/data]
+    volumes: [halo-data:/data, halo-archive:/archive, halo-app-backup:/app-backup:ro]
     ports: ["127.0.0.1:18080:8080"]
+  # Hourly checked copies of the server's database (src/halo_trade/backup.py, RUNBOOK 9l). Reads it
+  # the way a second reader may; never writes it, except `restore` with the server stopped.
+  app-backup:
+    image: halo-trade-server:latest
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "halo_trade.backup"]
+    environment:
+      HALO_DB_PATH: /data/halo.sqlite
+      HALO_APP_BACKUP_DIR: /app-backup
+      HALO_APP_BACKUP_MINUTE: ${HALO_APP_BACKUP_MINUTE:-17}
+    volumes: [halo-data:/data, halo-app-backup:/app-backup]
+    network_mode: none
+    cpus: 0.5
+    mem_limit: 256m
   test:
     build:
       context: .
@@ -30,3 +49,5 @@ services:
       HALO_CHAIN_BACKEND: mock
 volumes:
   halo-data: {}
+  halo-archive: {}
+  halo-app-backup: {}

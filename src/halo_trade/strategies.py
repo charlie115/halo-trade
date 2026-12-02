@@ -166,9 +166,9 @@ def instructions(preset_id: str, tuning: Optional[dict[str, Any]] = None) -> str
 PRESETS: dict[str, Preset] = {
     preset.id: preset
     for preset in (
-        Preset("steady", "Steady", "Trades only when trend and momentum agree, with the widest stop. About one trade every few days.", instructions("steady")),
-        Preset("trend", "Trend", "Follows the hourly trend when the 4-hour trend does not disagree. About one trade a day.", instructions("trend")),
-        Preset("reversal", "Reversal", "Bets against unusually large 24-hour moves, with a close target. Trades rarely.", instructions("reversal")),
+        Preset("steady", "Steady", "Trades only when the trend and recent moves agree. About one trade every few days.", instructions("steady")),
+        Preset("trend", "Trend", "Follows the hourly trend. About one trade a day.", instructions("trend")),
+        Preset("reversal", "Reversal", "Bets a big 24-hour move will partly reverse. Takes profit early, trades rarely.", instructions("reversal")),
     )
 }
 
@@ -354,8 +354,13 @@ def evaluate(preset_id: str, state: StateOut, view: dict[str, Any], pack: Option
     """The preset's rules, with this wallet's settings, against the numbers the model is about to see.
     A context value that is null gives `ok: null` and blocks nothing; a missing core signal means no setup.
     Exits do not read the settings: a position opened under older settings is still closed by the preset's rule."""
+    return evaluate_merged(preset_id, state, view, pack, with_defaults(preset_id, tuning))
+
+
+def evaluate_merged(preset_id: str, state: StateOut, view: dict[str, Any], pack: Optional[dict[str, Any]], tuning: dict[str, Any]) -> Setup:
+    """`evaluate` with the settings already laid over the preset's defaults (`with_defaults`): a
+    replay asks the rules hundreds of thousands of times with the same settings, and merges them once."""
     rules = _RULES[preset_id]
-    tuning = with_defaults(preset_id, tuning)
     side, stop_atr, take_profit_atr, checks = rules.candidate(state, view, pack, tuning)
     if tuning["direction"] != "both":  # the rule's side stays visible; the wallet's choice is one more check
         checks.append(_check("direction", None if side is None else side == tuning["direction"], tuning["direction"]))

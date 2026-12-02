@@ -3,19 +3,20 @@
 // checks the result again before it writes the message the wallet signs. No DOM here.
 
 const DIRECTIONS = { both: "Long and short", long: "Long only", short: "Short only" };
-const range = (step) => `${step}× hourly range`;
+const range = (step) => `${step}× hourly move`;
 const percent = (fraction) => `${Number((Number(fraction) * 100).toFixed(4))}%`;
 
 // One row per filter the rules know. `key` is the one number the filter takes, if it takes one.
 const CHECKS = {
   stretched: { label: "24h move at least", key: "multiple", option: range },
-  volatility: { label: "Volatility above", key: "above", option: (step) => `${step}×` },
-  fomc: { label: "Near a Fed decision", key: "hours", option: (step) => `Within ${step} hours` },
-  funding: { label: "Crowded funding", key: "bps", option: (step) => `Past ${step} bps` },
-  higher_timeframe: { label: "Against the 4h trend" },
+  volatility: { label: "Volatility above", key: "above", option: (step) => `${step}× normal` },
+  // The ones that can be turned off read as what they do, so "On" never means "don't".
+  fomc: { label: "Skip trades near a Fed decision", key: "hours", option: (step) => `Within ${step} hours` },
+  funding: { label: "Skip trades when funding fees are high", key: "bps", option: (step) => `Above ${Number((Number(step) / 100).toPrecision(2))}%` },
+  higher_timeframe: { label: "Skip trades against the 4h trend" },
 };
 
-export const GROUPS = { trade: "Trade", skip: "Skip entries", limits: "Limits" };
+export const GROUPS = { trade: "Trade", skip: "Safety checks", limits: "Limits" };
 
 export function everyLabel(seconds) {
   if (seconds % 3600 === 0) return seconds === 3600 ? "Every hour" : `Every ${seconds / 3600} hours`;
@@ -58,14 +59,19 @@ function checkField(spec, tuning, name) {
   return { id: `checks.${name}`, group: offered.toggle ? "skip" : "trade", label: known.label, value: checkValue(spec, tuning, name), options };
 }
 
-/** The editor's rows for this preset, in reading order: each a label, a value and the choices. */
-export function fieldsFor(spec, tuning) {
+/** The editor's rows for this preset, in reading order: each a label, a value and the choices. With
+ * `balance`, a limit given as a share of it also says what that is in USDC. */
+export function fieldsFor(spec, tuning, { balance = null } = {}) {
+  const share = (fraction) => {
+    const usd = Number(balance) * Number(fraction);
+    return Number(balance) > 0 && Number.isFinite(usd) ? `${percent(fraction)} (≈ ${usd.toFixed(2)} USDC)` : percent(fraction);
+  };
   const { options } = spec;
   const checks = Object.keys(options.checks || {}).filter((name) => CHECKS[name] && tuning.checks[name]);
   const fields = [
     { id: "direction", group: "trade", label: "Direction", value: tuning.direction, options: list(options.direction).map((value) => ({ value, label: DIRECTIONS[value] || value })) },
     ...checks.filter((name) => !options.checks[name].toggle).map((name) => checkField(spec, tuning, name)),
-    { id: "stop_atr", group: "trade", label: "Stop distance", value: String(tuning.stop_atr), options: list(options.stop_atr).map((step) => ({ value: String(step), label: range(step) })) },
+    { id: "stop_atr", group: "trade", label: "Stop-loss distance", value: String(tuning.stop_atr), options: list(options.stop_atr).map((step) => ({ value: String(step), label: range(step) })) },
     { id: "take_profit_atr", group: "trade", label: "Take-profit", value: String(tuning.take_profit_atr), options: list(options.take_profit_atr).map((step) => ({ value: String(step), label: range(step) })) },
   ];
   if (options.extend_target) {
@@ -77,7 +83,7 @@ export function fieldsFor(spec, tuning) {
       value: tuning.extend_target && further !== null ? "on" : "off",
       fixed: further === null, // nothing above the chosen take-profit to extend to
       options: [
-        { value: "off", label: "Off" },
+        { value: "off", label: further === null ? `Off: ${tuning.take_profit_atr}\u00d7 is already the furthest` : "Off" },
         ...(further === null ? [] : [{ value: "on", label: `${further}× if 4h agrees` }]),
       ],
     });
@@ -85,17 +91,17 @@ export function fieldsFor(spec, tuning) {
   fields.push(...checks.filter((name) => options.checks[name].toggle).map((name) => checkField(spec, tuning, name)));
   const risk = options.risk || {};
   fields.push(
-    { id: "interval_s", group: "limits", label: "Checks", value: String(tuning.interval_s), options: list(options.interval_s).map((step) => ({ value: String(step), label: everyLabel(step) })) },
-    { id: "risk.per_trade", group: "limits", label: "Risk per trade", value: tuning.risk.per_trade, options: list(risk.per_trade).map((step) => ({ value: step, label: percent(step) })) },
+    { id: "interval_s", group: "limits", label: "How often it checks", value: String(tuning.interval_s), options: list(options.interval_s).map((step) => ({ value: String(step), label: everyLabel(step) })) },
+    { id: "risk.per_trade", group: "limits", label: "Max loss per trade", value: tuning.risk.per_trade, options: list(risk.per_trade).map((step) => ({ value: step, label: share(step) })) },
     {
       id: "risk.daily_loss",
       group: "limits",
       label: "Daily loss limit",
       value: tuning.risk.daily_loss,
       // One trade may never risk more than the day allows.
-      options: list(risk.daily_loss).map((step) => ({ value: step, label: percent(step), disabled: Number(step) < Number(tuning.risk.per_trade) })),
+      options: list(risk.daily_loss).map((step) => ({ value: step, label: share(step), disabled: Number(step) < Number(tuning.risk.per_trade) })),
     },
-    { id: "risk.leverage", group: "limits", label: "Leverage", value: tuning.risk.leverage, options: list(risk.leverage).map((step) => ({ value: step, label: `Up to ${step}×` })) },
+    { id: "risk.leverage", group: "limits", label: "Leverage", value: tuning.risk.leverage, options: list(risk.leverage).map((step) => ({ value: step, label: `Up to ${step}× balance` })) },
   );
   const usual = spec.defaults;
   return fields.map((field) => ({ ...field, changed: field.value !== valueOf(spec, usual, field.id) }));

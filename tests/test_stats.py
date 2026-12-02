@@ -78,6 +78,7 @@ async def test_empty_state_is_sane(h):
     assert body["trades"] == 0
     assert body["positions_open"] == 0
     assert body["stop_coverage_pct"] is None
+    assert body["decisions_sealed"] == 0
     assert body["last_fills"] == []
 
 
@@ -116,7 +117,34 @@ async def test_positions_open_and_stop_coverage(h):
     assert body["stop_coverage_pct"] == "66.67"
 
 
-async def test_last_fills_are_hashes_and_explorer_links_only(h):
+async def test_counts_decisions_sealed_by_a_landed_transaction(h):
+    from halo_trade import receipts
+
+    def decide(user: int) -> int:
+        row = h.db.execute(
+            "INSERT INTO agent_decisions(user_id,window_id,preset,outcome,created_ms) VALUES(?,?,?,?,?)",
+            (user, 1, "trend", "hold", h.now_ms),
+        )
+        seq, _ = receipts.append(h.db, decision_id=row.lastrowid, user_id=user, created_ms=h.now_ms, content={"reason": "x"})
+        return seq
+
+    def sealed_by(user: int, seq: int, status: str, tx_hash: str) -> None:
+        h.add_tx(user, "entry", status, tx_hash)
+        h.db.execute("UPDATE txs SET receipt_seq=? WHERE tx_hash=?", (seq, tx_hash))
+
+    a = h.add_user("inj1a")
+    b = h.add_user("inj1b")
+    receipts.append(h.db, user_id=a, created_ms=h.now_ms, kind="halotrade.run.start", content={"run": 1})  # sealed with them, and not a decision
+    seqs = [decide(a) for _ in range(4)]  # 2..5
+    sealed_by(a, seqs[2], "ok", "AA01")  # seals the first three decisions; the 4th waits for the next order
+    sealed_by(a, seqs[3], "failed", "AA02")  # a failed transaction seals nothing
+    decide(b)
+    decide(b)  # b has no landed transaction: nothing sealed
+    body = await h.get()
+    assert body["decisions_sealed"] == 3
+
+
+async def test_last_fills_are_hashes_links_times_and_kinds_only(h):
     user = h.add_user("inj1secret")
     h.add_tx(user, "entry", "ok", "AA11")
     h.add_tx(user, "close", "ok", "BB22")
@@ -125,8 +153,11 @@ async def test_last_fills_are_hashes_and_explorer_links_only(h):
     body = await h.get()
     assert [f["tx_hash"] for f in body["last_fills"]] == ["BB22", "AA11"]
     for fill in body["last_fills"]:
-        assert set(fill) == {"tx_hash", "explorer_url"}
+        assert set(fill) == {"tx_hash", "explorer_url", "at_ms", "kind"}
         assert fill["explorer_url"].startswith("https://testnet.explorer.injective.network/transaction/")
+        assert isinstance(fill["at_ms"], int)
+    assert [f["kind"] for f in body["last_fills"]] == ["close", "open"]
+    assert body["network"] == "testnet"
 
 
 async def test_no_personal_data_in_the_output(h):

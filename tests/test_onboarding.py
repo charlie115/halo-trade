@@ -766,3 +766,31 @@ async def test_page_served_with_a_strict_csp_and_no_path_traversal(h, tmp_path, 
     assert (await h.client.get("/assets/a.js")).status_code == 200
     traversal = await h.client.get("/assets/%2e%2e/%2e%2e/secret.txt")
     assert traversal.status_code == 404
+
+
+async def test_text_assets_go_out_gzipped_to_a_browser_that_takes_it(h, tmp_path, monkeypatch):
+    import gzip
+
+    static = tmp_path / "static"
+    (static / "assets").mkdir(parents=True)
+    script = "const x = 1;\n" * 2000
+    (static / "assets" / "main-ABC.js").write_text(script, encoding="utf-8")
+    (static / "assets" / "tiny.css").write_text("a{}", encoding="utf-8")
+    (static / "assets" / "font.woff2").write_bytes(b"\x00" * 4000)
+    monkeypatch.setattr(onboarding, "STATIC_DIR", static)
+
+    packed = await h.client.get("/assets/main-ABC.js", headers={"Accept-Encoding": "gzip, br"})
+    assert packed.status_code == 200
+    assert packed.headers["content-encoding"] == "gzip"
+    assert packed.headers["vary"] == "Accept-Encoding"
+    assert "immutable" in packed.headers["cache-control"]
+    assert packed.text == script  # the client undoes the gzip; the bytes are the file's
+    assert int(packed.headers["content-length"]) < len(script) / 10
+    assert gzip.decompress(onboarding._gzipped_bytes(static / "assets" / "main-ABC.js")).decode() == script
+
+    plain = await h.client.get("/assets/main-ABC.js", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers and plain.text == script
+    small = await h.client.get("/assets/tiny.css", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in small.headers  # too small to be worth it
+    font = await h.client.get("/assets/font.woff2", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in font.headers and "vary" not in font.headers  # already compressed

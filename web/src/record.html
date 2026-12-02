@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HaloTrade trading record</title>
+<meta name="theme-color" content="#0c0c0b">
+<meta name="robots" content="noindex">
+<link rel="icon" href="{{FAVICON}}">
+<script src="{{THEME_JS}}"></script>
+<link rel="stylesheet" href="{{CSS}}">
+<link rel="stylesheet" href="{{RECORD_CSS}}">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>Halo<b>Trade</b></span></a>
+  <p class="net" id="network-note" hidden></p>
+  <nav><a href="/stats">Stats</a><button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button></nav>
+</header>
+<main class="page record-page">
+  <section class="record-proof" aria-labelledby="record-title">
+    <div class="record-seal" id="record-seal" aria-hidden="true"></div>
+    <div class="record-claim">
+      <h1 id="record-title">Trading record</h1>
+      <p class="record-account" id="record-account" hidden></p>
+      <p class="lede" id="record-lede">Your browser is checking this record against Injective.</p>
+      <!-- Three checks, in the order they are made. Each line says what was found, never a bare tick. -->
+      <ol class="record-checks" id="record-checks" hidden>
+        <li id="check-records" data-state="wait">Reading the record.</li>
+        <li id="check-injective" data-state="wait">Asking Injective what is locked.</li>
+        <li id="check-fills" data-state="wait">Reading the trades from Injective.</li>
+      </ol>
+    </div>
+  </section>
+  <p class="error" role="alert" id="record-error" hidden></p>
+  <section class="pane record-none" id="record-none" hidden>
+    <h3>This record is not public</h3>
+    <p class="step-note">An account&#39;s owner turns its record on from the dashboard, under Account. Until then only they can read it.</p>
+    <p><a href="/">Open HaloTrade</a></p>
+  </section>
+  <p class="step-note caution record-testnet" id="record-testnet" hidden>Test network. Prices here come from a thin test market, so these results say nothing about trading with real money.</p>
+  <div class="record-runs" id="record-runs"></div>
+  <section class="pane record-outside" id="record-outside" hidden aria-labelledby="outside-title">
+    <div class="pane-head"><h3 id="outside-title">Not the agent&#39;s trades</h3><span class="pane-note" id="outside-count"></span></div>
+    <p class="step-note" id="outside-note"></p>
+    <ol class="record-fills" id="outside-fills"></ol>
+  </section>
+  <details class="tech record-how" id="record-how" hidden>
+    <summary>How to check this yourself</summary>
+    <p>Locked means this: before each order, the agent&#39;s decision is saved and its fingerprint (a SHA-256 of the saved text) goes onto Injective in the memo of the order&#39;s transaction. Change one letter of a decision and its fingerprint no longer matches. Each entry also names the fingerprint of the one before it, so changing or removing any of them breaks every fingerprint after it.</p>
+    <p>Every order placed for a decision carries the first 31 characters of that decision&#39;s fingerprint as its order id, and Injective returns that id with each buy or sell it carries out (a fill). So a fill names its decision, and the decision names its run and the settings it ran under.</p>
+    <p>This page does that work in your browser: it recomputes every fingerprint, reads the memo and the fills from Injective, not from us, and adds up Injective&#39;s own figures. The same check as a script, and the saved entries themselves:</p>
+    <ul>
+      <li><code>python scripts/check_record.py</code> in the open repository</li>
+      <li><a id="how-about" href="#">about.json</a> and <a id="how-receipts" href="#">receipts.json</a></li>
+    </ul>
+    <p class="step-note small">Not checked here: funding payments, which Injective settles into the position and does not list with a trade. And a record shows what was decided and done, not that a decision was good.</p>
+  </details>
+  <div class="def" id="def-result" popover><p class="def-term">Result</p><p>Injective&#39;s own profit or loss figure for each close, with its trading fee already taken off, minus the fees paid to open. Funding payments are not in it.</p></div>
+  <div class="def" id="def-locked" popover><p class="def-term">Locked on Injective</p><p>Before the order was placed, a fingerprint of this decision went onto Injective with it. Change one letter of the decision and the fingerprint no longer matches, so no one, us included, can change it without this page showing it.</p></div>
+  <div class="def" id="def-strategy" popover><p class="def-term">Settings code</p><p>A code worked out from everything that decides how the agent trades: the market, the rules and their settings, the risk limits and the AI model. Two runs with the same code traded by the same settings.</p></div>
+</main>
+<footer class="foot">
+  <p>Not financial advice. A record of past trades says nothing about future ones.</p>
+</footer>
+<script type="module" src="{{RECORD_JS}}"></script>
+</body>
+</html>

@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from . import alerts, plugin
+from . import alerts, plugin, recorder
 from .auth import RateLimiter, current_user, current_user_for_close
 from .config import Settings
 from .context import AppContext
@@ -39,12 +39,12 @@ from .watcher import Watcher
 
 logger = logging.getLogger(__name__)
 
-OPTIONAL_ROUTERS = ("halo_trade.onboarding", "halo_trade.stats", "halo_trade.telegram")
+OPTIONAL_ROUTERS = ("halo_trade.onboarding", "halo_trade.stats", "halo_trade.public_record", "halo_trade.strategy_pages", "halo_trade.studio", "halo_trade.telegram", "halo_trade.lab.web", "halo_trade.voice")
 _UNKNOWN_ON_FAILURE = frozenset({"/v1/submit", "/v1/close", "/onboard/agent/close"})
 MAX_BODY_BYTES = 16 * 1024  # every legitimate request is far under this
 # A 4096-character message is up to twelve bytes per character once JSON escapes it, and an update
 # can also carry the message it replies to. The webhook's secret check runs after this limit.
-PATH_BODY_LIMITS = {"/telegram/webhook": 256 * 1024}
+PATH_BODY_LIMITS = {"/telegram/webhook": 256 * 1024, "/onboard/voice/hear": 1_400_000}  # a spoken question, base64
 
 
 class BodySizeLimit:
@@ -192,8 +192,9 @@ def _register(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def _run_background(app: FastAPI) -> AsyncIterator[None]:
-    """Serve the watcher, its watchdog and any Telegram worker for the life of the app. With the
-    engine present, also its loops and the price monitor that brings a decision forward."""
+    """Serve the watcher, its watchdog, the market recorder if an archive is set, and any Telegram
+    worker for the life of the app. With the engine present, also its loops and the price monitor
+    that brings a decision forward."""
     watcher: Watcher = app.state.watcher
     stop = asyncio.Event()
     tasks = [asyncio.create_task(watcher.run(stop)), asyncio.create_task(watcher.watchdog(stop))]
@@ -201,6 +202,8 @@ async def _run_background(app: FastAPI) -> AsyncIterator[None]:
     if engine is not None:
         tasks.append(asyncio.create_task(app.state.monitor.run(stop)))
         tasks.extend(asyncio.create_task(loop) for loop in engine.loops(app.state, stop))
+    if app.state.ctx.archive is not None:
+        tasks.append(asyncio.create_task(recorder.Recorder(app.state.ctx, app.state.ctx.archive).run(stop)))
     if app.state.ctx.settings.telegram_configured:
         from .telegram import TelegramWorker  # Lazy: unused when no bot is configured.
 
@@ -212,6 +215,9 @@ async def _run_background(app: FastAPI) -> AsyncIterator[None]:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        hub = getattr(app.state, "live_hub", None)  # made on the first `/onboard/live` socket
+        if hub is not None:
+            await hub.close()
 
 
 def _build(lifespan: Callable[[FastAPI], "AsyncIterator[None]"]) -> FastAPI:
@@ -243,7 +249,10 @@ def _context_from_env() -> AppContext:
     validate_settings(settings)
     engine = plugin.engine()
     feeds = None if engine is None else engine.feeds(settings)
-    return AppContext(settings=settings, db=connect(settings.db_path), chain=SharedReads(make_chain(settings)), llm=make_client(settings), feeds=feeds)
+    return AppContext(
+        settings=settings, db=connect(settings.db_path), chain=SharedReads(make_chain(settings)), llm=make_client(settings), feeds=feeds,
+        archive=recorder.open_archive(settings),
+    )
 
 
 @asynccontextmanager

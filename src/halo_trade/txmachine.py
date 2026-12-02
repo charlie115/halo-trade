@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterator, Optional, Sequence, TypeVar
 
+from . import receipts
 from .chain.base import ChainBackend, ChainUnavailable, OrderRequest, RestingOrder, SignedTx, TxStatus
 from .config import WINDOW_MS
 from .context import AppContext
@@ -176,20 +177,24 @@ class TxMachine:
         return [r["tx_hash"] for r in rows]
 
     # ------------------------------------------------------------------ persistence
-    def _insert_row(self, conn: sqlite3.Connection, user_id: int, intent_id: Optional[int], purpose: str, signed: SignedTx, now: int) -> int:
+    def _insert_row(
+        self, conn: sqlite3.Connection, user_id: int, intent_id: Optional[int], purpose: str, signed: SignedTx, now: int, receipt_seq: Optional[int] = None
+    ) -> int:
         cursor = conn.execute(
-            "INSERT INTO txs (user_id, intent_id, purpose, signer, sequence, timeout_height, tx_hash, tx_bytes, status, created_ms, updated_ms) "
-            "VALUES (?,?,?,?,?,?,?,?,'signed',?,?)",
-            (user_id, intent_id, purpose, signed.signer, signed.sequence, signed.timeout_height, signed.tx_hash, signed.tx_bytes, now, now),
+            "INSERT INTO txs (user_id, intent_id, purpose, signer, sequence, timeout_height, tx_hash, tx_bytes, status, created_ms, updated_ms, memo, receipt_seq) "
+            "VALUES (?,?,?,?,?,?,?,?,'signed',?,?,?,?)",
+            (user_id, intent_id, purpose, signed.signer, signed.sequence, signed.timeout_height, signed.tx_hash, signed.tx_bytes, now, now, signed.memo or None, receipt_seq),
         )
         return int(cursor.lastrowid)
 
-    async def persist(self, *, user_id: int, intent_id: Optional[int], purpose: str, signed: SignedTx, stage: Optional[str] = None) -> TxRow:
+    async def persist(
+        self, *, user_id: int, intent_id: Optional[int], purpose: str, signed: SignedTx, stage: Optional[str] = None, receipt_seq: Optional[int] = None
+    ) -> TxRow:
         """Commit the signed tx before any broadcast. The intent's stage moves in the same commit."""
         now = self.ctx.clock()
         async with self.ctx.db_lock:
             with transaction(self.ctx.db) as conn:
-                tx_id = self._insert_row(conn, user_id, intent_id, purpose, signed, now)
+                tx_id = self._insert_row(conn, user_id, intent_id, purpose, signed, now, receipt_seq)
                 if stage is not None and intent_id is not None:
                     conn.execute("UPDATE intents SET stage=?, updated_ms=? WHERE id=?", (stage, now, intent_id))
         return self.get(tx_id)
@@ -332,8 +337,11 @@ class TxMachine:
             await self._drain_open(deadline)
             if purpose == "entry":
                 self._refuse_stopped_entry(user_id)  # the queue for this slot can be long
-            signed = await self._within(self.chain.build_and_sign(granter, subaccount_id, orders, cancels), deadline)
-            row = await self.persist(user_id=user_id, intent_id=intent_id, purpose=purpose, signed=signed, stage=stage)
+            # The wallet's newest decision receipt rides in the memo: once this tx lands, that decision
+            # and every one before it are fixed in public (receipts.py).
+            memo, receipt_seq = receipts.memo_for(self.ctx.db, user_id)
+            signed = await self._within(self.chain.build_and_sign(granter, subaccount_id, orders, cancels, memo), deadline)
+            row = await self.persist(user_id=user_id, intent_id=intent_id, purpose=purpose, signed=signed, stage=stage, receipt_seq=receipt_seq if signed.memo else None)
             row = await self._broadcast_first(row, deadline)
             return await self.wait_final(row, deadline)
         finally:

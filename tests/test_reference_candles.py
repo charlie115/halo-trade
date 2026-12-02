@@ -7,7 +7,7 @@ from decimal import Decimal as D
 import httpx
 import pytest
 
-from halo_trade.chain.base import ChainUnavailable
+from halo_trade.chain.base import Candle, ChainUnavailable, ChartCandle
 from halo_trade.chain.reference import KLINE_URL, MAX_BODY_BYTES, ReferenceCandles, parse_rows, symbol_for
 from tests.test_injective_unit import make
 
@@ -162,3 +162,115 @@ async def test_the_chart_api_takes_over_when_the_reference_feed_fails():
     candles = await backend.candles_1h(3)
     assert asked == [True] and len(candles) == 1
     assert backend.candle_source == "injective"
+
+
+# ---------------------------------------------------------------- the page's chart
+def test_volume_is_read_only_when_the_chart_asks():
+    rows = body(row(START))
+    plain = parse_rows(rows, HOUR, START + 2 * HOUR, True)
+    assert type(plain[0]) is Candle and not hasattr(plain[0], "volume")
+    drawn = parse_rows(rows, HOUR, START + 2 * HOUR, True, with_volume=True)
+    assert type(drawn[0]) is ChartCandle and drawn[0].volume == D("12.5")
+    assert (drawn[0].open_ms, drawn[0].open, drawn[0].high, drawn[0].low, drawn[0].close) == (plain[0].open_ms, plain[0].open, plain[0].high, plain[0].low, plain[0].close)
+
+
+@pytest.mark.parametrize("volume", ["-1", "NaN", "Infinity", "abc", None, [], {}])
+def test_an_odd_volume_is_left_out_and_the_candle_stays(volume):
+    odd = row(START)
+    odd[5] = volume
+    candles = parse_rows(body(row(START - HOUR), odd), HOUR, START + 2 * HOUR, True, with_volume=True)
+    assert [candle.volume for candle in candles] == [D("12.5"), None]
+
+
+def test_a_row_with_no_volume_column_is_still_a_candle():
+    candles = parse_rows(body([START, "1", "2", "1", "2"]), HOUR, START + 2 * HOUR, True, with_volume=True)
+    assert len(candles) == 1 and candles[0].volume is None
+
+
+def test_a_bad_price_still_refuses_the_chart_read():
+    with pytest.raises(ChainUnavailable):
+        parse_rows(body(row(START), row(START + HOUR, c="NaN")), HOUR, START + 3 * HOUR, True, with_volume=True)
+
+
+@pytest.mark.parametrize("period_ms, name", [(900_000, "15m"), (HOUR, "1h"), (4 * HOUR, "4h"), (24 * HOUR, "1d")])
+async def test_each_candle_length_is_asked_for_by_name(period_ms, name):
+    seen = {}
+    start = START - START % period_ms
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(dict(request.url.params))
+        return httpx.Response(200, content=body(row(start - period_ms), row(start)))
+
+    candles = await reader(handler).read(period_ms, 5, closed_only=False, now_ms=start + 5, with_volume=True)
+    assert seen == {"symbol": "BTCUSDT", "interval": name, "limit": "6"}
+    assert [candle.open_ms for candle in candles] == [start - period_ms, start]
+    assert all(candle.volume == D("12.5") for candle in candles)
+
+
+async def test_a_candle_length_the_feed_has_no_name_for_is_not_asked():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing should be asked")
+
+    with pytest.raises(ChainUnavailable):
+        await reader(handler).read(2 * HOUR, 5, closed_only=False, now_ms=START)
+
+
+class NamedReference:
+    """Keeps every argument, so a test can see who asked for volume."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def read(self, period_ms, limit, **named):
+        named.pop("now_ms")
+        self.calls.append((period_ms, limit, named))
+        return []
+
+
+async def test_only_the_chart_read_asks_the_feed_for_volume():
+    backend = make(now_ms=START + 5)
+    with_chart(backend)
+    reference = NamedReference()
+    backend._reference_candles = reference
+    await backend.candles_1h(80)
+    await backend.candles_15m(80)
+    await backend.live_candles_1h(4)
+    await backend.live_candles(4 * HOUR, 500)
+    assert reference.calls == [
+        (HOUR, 80, {"closed_only": True}),
+        (900_000, 80, {"closed_only": True}),
+        (HOUR, 4, {"closed_only": False}),
+        (4 * HOUR, 500, {"closed_only": False, "with_volume": True}),
+    ]
+    assert backend.candle_source == "binance"
+
+
+# ---------------------------------------------------------------- history for backtests
+async def test_history_is_read_page_by_page_and_cut_to_the_period():
+    asked = []
+
+    def handler(request):
+        params = dict(request.url.params)
+        asked.append(params)
+        start = int(params["startTime"])
+        rows = [row(start + index * HOUR) for index in range(3)] if start < START + 6 * HOUR else []
+        return httpx.Response(200, content=body(*rows))
+
+    candles = await reader(handler).history(HOUR, START, START + 5 * HOUR)
+    assert [candle.open_ms for candle in candles] == [START + index * HOUR for index in range(5)]
+    assert [int(params["startTime"]) for params in asked] == [START, START + 3 * HOUR]
+    assert all(params["endTime"] == str(START + 5 * HOUR - 1) for params in asked)
+
+
+async def test_funding_history_is_read_and_checked():
+    def handler(request):
+        assert request.url.path.endswith("/fundingRate")
+        return httpx.Response(200, json=[{"fundingTime": START + HOUR, "fundingRate": "-0.0001"}, {"fundingTime": START, "fundingRate": "0.0002"}])
+
+    assert await reader(handler).funding(START, START + 2 * HOUR) == [(START, D("0.0002")), (START + HOUR, D("-0.0001"))]
+
+
+@pytest.mark.parametrize("bad", [{"fundingTime": True, "fundingRate": "0"}, {"fundingTime": START, "fundingRate": "NaN"}, {"fundingTime": START, "fundingRate": "0.5"}, "x"])
+async def test_one_bad_funding_row_refuses_the_history(bad):
+    with pytest.raises(ChainUnavailable):
+        await reader(lambda request: httpx.Response(200, json=[bad])).funding(START, START + HOUR)

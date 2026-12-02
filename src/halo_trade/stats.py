@@ -85,12 +85,25 @@ def compute_stats(ctx: AppContext) -> dict[str, Any]:
     protected = db.execute("SELECT COUNT(*) FROM intents WHERE stage='protected'").fetchone()[0]
     coverage = None if open_total == 0 else _fmt(Decimal(protected) * 100 / Decimal(open_total))
 
+    # Decisions whose record is fixed on Injective: a wallet's landed transaction carried a receipt
+    # hash in its memo, which seals that receipt and every one before it in the wallet's chain.
+    sealed = db.execute(
+        "SELECT COUNT(*) FROM decision_receipts r JOIN ("
+        "SELECT user_id, MAX(receipt_seq) AS top FROM txs WHERE status='ok' AND receipt_seq IS NOT NULL GROUP BY user_id"
+        ") s ON s.user_id=r.user_id WHERE r.seq <= s.top AND r.decision_id IS NOT NULL"
+    ).fetchone()[0]
+
     explorer = NETWORKS.get(ctx.settings.network, NETWORKS["testnet"])["explorer_tx"]
     purpose_marks = ",".join("?" for _ in FILL_PURPOSES)
+    # Each fill: its hash and explorer page, when it was sent and whether it opened or closed a trade.
+    # Nothing more: the side, size and wallet are one click away on the explorer, not gathered here.
     fills = [
-        {"tx_hash": row["tx_hash"], "explorer_url": explorer + row["tx_hash"]}
+        {
+            "tx_hash": row["tx_hash"], "explorer_url": explorer + row["tx_hash"], "at_ms": row["created_ms"],
+            "kind": "open" if row["purpose"] == "entry" else "close",
+        }
         for row in db.execute(
-            f"SELECT tx_hash FROM txs WHERE status='ok' AND purpose IN ({purpose_marks}) "
+            f"SELECT tx_hash, purpose, created_ms FROM txs WHERE status='ok' AND purpose IN ({purpose_marks}) "
             "ORDER BY id DESC LIMIT ?",
             (*FILL_PURPOSES, LAST_FILLS),
         )
@@ -99,6 +112,7 @@ def compute_stats(ctx: AppContext) -> dict[str, Any]:
     return {
         "ok": True,
         "as_of_ms": now,
+        "network": ctx.settings.network,
         "funded_wallets": funded,
         "total_deposits_usd": _fmt(deposits),
         "volume_usd": _fmt(volume_total),
@@ -106,6 +120,7 @@ def compute_stats(ctx: AppContext) -> dict[str, Any]:
         "trades": trades,
         "positions_open": open_total,
         "stop_coverage_pct": coverage,
+        "decisions_sealed": sealed,
         "last_fills": fills,
     }
 

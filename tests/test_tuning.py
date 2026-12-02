@@ -187,9 +187,9 @@ def test_every_choice_gives_its_own_signable_line(preset):
 
 def test_the_signed_line_reads_in_plain_words():
     assert tunings.summary("steady", tunings.defaults("steady", SETTINGS)) == (
-        "long and short; stop 3x and target 4x the hourly range; no entries within 6 hours of a Fed decision, "
-        "when funding is crowded past 5 bps, or against the 4-hour trend; a check every 15 minutes; "
-        "risk per trade 3 percent, daily loss limit 6 percent, leverage up to 2x"
+        "long and short; stop-loss 3x and take-profit 4x the hourly move; no entries within 6 hours of a Fed decision, "
+        "when funding fees are above 0.05 percent, or against the 4-hour trend; a check every 15 minutes; "
+        "max loss per trade 3 percent, daily loss limit 6 percent, leverage up to 2x"
     )
     mine = chosen(
         "reversal", direction="long", stop_atr=1.5, take_profit_atr=3, interval_s=3600,
@@ -197,9 +197,9 @@ def test_the_signed_line_reads_in_plain_words():
         risk={"per_trade": "0.005", "leverage": "1", "daily_loss": "0.02"},
     )
     assert tunings.summary("reversal", mine) == (
-        "long only; entry when the 24-hour move is at least 8x the hourly range and volatility is above 1.5; "
-        "stop 1.5x and target 3x the hourly range; no optional filters; a check every hour; "
-        "risk per trade 0.5 percent, daily loss limit 2 percent, leverage up to 1x"
+        "long only; entry when the 24-hour move is at least 8x the hourly move and volatility is above 1.5; "
+        "stop-loss 1.5x and take-profit 3x the hourly move; no optional filters; a check every hour; "
+        "max loss per trade 0.5 percent, daily loss limit 2 percent, leverage up to 1x"
     )
 
 
@@ -352,8 +352,8 @@ async def test_the_message_states_every_setting_even_the_defaults(b):
     assert started["tuning"] == tunings.defaults("trend", b.ctx.settings)
     mine = (await b.client.post("/onboard/start", json={"eth_address": wallet.address, "action": "resume", "preset": "trend", "tuning": MINE})).json()
     statement = parse_siwe(mine["message"])["statement"]
-    assert "Settings: long only; stop 3x and target 3x the hourly range, target 4x when the 4-hour move agrees" in statement
-    assert "a check every hour; risk per trade 1 percent, daily loss limit 2 percent, leverage up to 2x. It can open" in statement
+    assert "Settings: long only; stop-loss 3x and take-profit 3x the hourly move, take-profit 4x when the 4-hour move agrees" in statement
+    assert "a check every hour; max loss per trade 1 percent, daily loss limit 2 percent, leverage up to 2x. It can open" in statement
     assert SIWE_STATEMENT_RE.fullmatch(statement), statement
     assert mine["tuning"] == tunings.normalize("trend", MINE, b.ctx.settings)
 
@@ -563,8 +563,8 @@ def test_the_difference_names_each_changed_row_in_words():
     assert tunings.difference("trend", before, "trend", before, SETTINGS) == []
     assert tunings.difference("trend", before, "trend", after, SETTINGS) == [
         {"field": "direction", "label": "Direction", "from": "Long and short", "to": "Long only"},
-        {"field": "checks.funding", "label": "Crowded funding", "from": "Off", "to": "Past 5 bps"},
-        {"field": "risk.per_trade", "label": "Risk per trade", "from": "3%", "to": "1%"},
+        {"field": "checks.funding", "label": "Skip trades when funding fees are high", "from": "Off", "to": "Above 0.05%"},
+        {"field": "risk.per_trade", "label": "Max loss per trade", "from": "3%", "to": "1%"},
     ]
     across = tunings.difference("trend", before, "reversal", tunings.switched("reversal", before, SETTINGS), SETTINGS)
-    assert {"field": "checks.stretched", "label": "24h move at least", "from": None, "to": "6x hourly range"} in across
+    assert {"field": "checks.stretched", "label": "24h move at least", "from": None, "to": "6x hourly move"} in across
