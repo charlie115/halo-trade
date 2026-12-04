@@ -48,7 +48,7 @@ function select(root, field, base) {
  * `source` is {kind: "strategy", id, name, preset, tuning} or {kind: "preset", preset}.
  * `presets` is /onboard/config's list, each with its menus (`tuning`).
  */
-export function createFork(root, { source, presets, testnet, signedIn, signIn, signOut = () => {} }) {
+export function createFork(root, { source, presets, signedIn, signIn, signOut = () => {}, title = null }) {
   const specOf = (id) => {
     const found = (presets || []).find((entry) => entry.id === id);
     return found && found.tuning && found.tuning.options && found.tuning.defaults ? found.tuning : null;
@@ -62,7 +62,9 @@ export function createFork(root, { source, presets, testnet, signedIn, signIn, s
   let tuning = JSON.parse(JSON.stringify(base));
   const token = location.hash.match(/^#draft=(.+)$/)?.[1];
   const restored = readDraft(token, presets);
-  const returning = testnet && new URLSearchParams(location.search).get("intent") === "test";
+  // Trying it on the owner's own agent is private on every network: the same menus Adjust settings
+  // offers, signed by the owner like any change of settings. Publishing is the secondary road.
+  const returning = new URLSearchParams(location.search).get("intent") === "test";
   const validReturn = restored && encodeDraft(restored.preset, specOf(restored.preset), restored.tuning) === token;
   if (restored && (!returning || validReturn)) usePreset(restored.preset, restored.tuning);
   let history = [];
@@ -102,6 +104,7 @@ export function createFork(root, { source, presets, testnet, signedIn, signIn, s
   pick.setAttribute("role", "group");
   pick.setAttribute("aria-label", "Start from");
   pick.hidden = fromStrategy;
+  pick.classList.toggle("fork-start", !fromStrategy);
   pick.append(...(presets || []).filter((entry) => specOf(entry.id)).map((entry) => {
     const button = node("button", "", entry.name);
     button.type = "button";
@@ -116,26 +119,26 @@ export function createFork(root, { source, presets, testnet, signedIn, signIn, s
   const more = node("details", "fork-more");
   more.append(node("summary", "", "More rules"));
   const rest = node("div", "tune-group fork-fields");
-  more.append(pick, rest);
+  more.append(rest);
   const chips = node("ul", "chips fork-chips");
   chips.setAttribute("aria-label", "What you changed");
   chips.setAttribute("aria-live", "polite");
   const result = node("p", "fork-result");
   result.setAttribute("role", "status");
-  const reset = node("button", "inline", fromStrategy ? "Back to its rules" : "Back to the preset");
+  // From a strategy, the way back to its rules; from a preset the picker above is the way back.
+  const reset = node("button", "inline", "Back to its rules");
   reset.type = "button";
   const publishBox = node("div", "publish");
   publishBox.id = `${root.id}-publish`;
   const trial = node("div", "trial-actions");
-  const test = node("button", "primary", returning ? "Sign and continue" : "Test in my wallet");
+  const test = node("button", "primary", returning ? "Sign and continue" : "Use it on my agent");
   test.type = "button";
   const summary = node("p", "step-note small");
   const trialError = node("p", "error");
   trialError.setAttribute("role", "alert");
   trialError.hidden = true;
   trial.append(summary, test, trialError);
-  trial.hidden = !testnet;
-  root.append(studio, chips, more, result, reset, trial, publishBox);
+  root.append(...(fromStrategy ? [] : [pick]), studio, chips, more, result, reset, trial, publishBox);
   if (returning) root.prepend(trial);
   test.addEventListener("click", async () => {
     if (test.disabled || sending) return;
@@ -196,6 +199,14 @@ export function createFork(root, { source, presets, testnet, signedIn, signIn, s
       if (!baseResult) baseResult = await postBacktest({ ...period, preset: source.preset, tuning: base });
       const answer = await postBacktest({ ...period, preset, tuning });
       if (mine !== asked) return;
+      // The same figure as where it started says so in words: "yours +27.4%, Trend +27.4%" reads as nothing happened.
+      if (pct(answer) === pct(baseResult)) {
+        result.replaceChildren(
+          `Same as ${fromStrategy ? baseName : nameOf(source.preset)} on the last ${RESULT_DAYS} days: `, node("b", "", pct(answer)),
+          ". Holding BTC ", node("b", "", signedPercent(answer.summary.hold_btc_pct)), ".",
+        );
+        return;
+      }
       result.replaceChildren(
         `Last ${RESULT_DAYS} days: yours `, node("b", "", pct(answer)),
         `, ${baseName} `, node("b", "", pct(baseResult)),
@@ -215,10 +226,11 @@ export function createFork(root, { source, presets, testnet, signedIn, signIn, s
     const lines = changesNow();
     summary.textContent = returning
       ? `Draft ready · ${lines.map((change) => change.chip || chipOf(change)).join(" · ") || baseName}`
-      : "Testnet only · Nothing is published.";
+      : "Only you see it. Nothing is published.";
     chips.replaceChildren(...lines.map((change) => node("li", "chip", change.chip || (change.field === "direction" ? `${change.from} → ${change.to}` : chipOf(change)))));
     chips.hidden = !lines.length;
-    reset.hidden = lines.length === 0;
+    reset.hidden = !fromStrategy || lines.length === 0;
+    if (title && !fromStrategy) title.textContent = `Change ${nameOf(preset)} by talking`;
     if (!lines.length) result.textContent = "";
     publish.refresh();
   }

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HaloTrade operations</title>
+<meta name="theme-color" content="#0b0a09">
+<meta name="robots" content="noindex">
+<link rel="icon" href="{{FAVICON}}">
+<script src="{{THEME_JS}}"></script>
+<link rel="stylesheet" href="{{CSS}}">
+<link rel="stylesheet" href="{{LAB_CSS}}">
+<link rel="stylesheet" href="{{OPS_CSS}}">
+</head>
+<body class="lab ops">
+<header class="top lab-top">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>Halo<b>Trade</b></span></a>
+  <span class="lab-tag">Operations</span>
+  <nav class="lab-nav ops-nav" id="ops-nav" aria-label="Panels" hidden>
+    <a href="#users">Users</a>
+    <a href="#money">Money</a>
+    <a href="#agents">Agents</a>
+    <a href="#server-key">Server key</a>
+    <a href="#spend">AI and voice</a>
+    <a href="#rounds">Rounds</a>
+    <a href="#alerts">Alerts</a>
+  </nav>
+  <div class="lab-who" id="ops-who" hidden></div>
+  <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button>
+</header>
+<main class="lab-app ops-app" id="ops-main" tabindex="-1"></main>
+<footer class="foot">
+  <p>Read-only. Times are UTC. Thresholds: docs/RUNBOOK.md 9l, 9m, 9q and 9s.</p>
+</footer>
+<script type="module" src="{{OPS_JS}}"></script>
+</body>
+</html>

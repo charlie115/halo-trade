@@ -243,6 +243,8 @@ and recreate the server. The first tick then sends whatever was stored and never
 | `archive_disk_low` (warning) | The market archive's disk has less free space than `HALO_ARCHIVE_MIN_FREE_MB`. Recording is paused; trading is not affected | Free space or move the archive volume. Recording resumes on its own with 25% room over the floor. The gap shows in the heartbeat rows |
 | `chain_stream_down` (warning) | The chain stream (9m) has not delivered a block for 10 minutes while there are wallets to watch. Nothing is missed: every account read is a fresh one again, as before the stream | Check `DC logs --tail 50 server` for `chain stream`, and the stream endpoint (`HALO_CHAIN_STREAM_GRPC`, or the network's public one). Reads are higher meanwhile and can meet `HALO_CHAIN_RPS`. `HALO_CHAIN_STREAM=0` turns it off |
 | `inflow_check` (warning) | A transfer of USDC from another chain (9n) took too long, the route reported an error, or the route says it arrived and Injective does not show the full amount at the wallet. We never held the money: it is with the wallet or the route | Follow 9n "A transfer that needs a look". The row is still looked up for 48 hours and counts by itself if it lands |
+| `inflow_unseen` (warning) | A transfer the page reported (9n) was not on its source chain after 30 minutes, and no replacement (the same call sped up in the wallet) was found. Recorded as `failed` / `SOURCE_NOT_FOUND` | Usually the wallet dropped it and nothing moved. Open the wallet's address on the source chain's explorer around that time: a transaction to the route's contract means the money moved, so follow 9n "A transfer that needs a look" with that hash |
+| `bridge_lifi_limited` (warning) | LI.FI refused a quote for being asked too often (9n). Its routes (the quick way, Arbitrum USDT, ETH) answer "try again in a few minutes" for 10 minutes; Circle and deBridge go on | `key=no`: get a free key at portal.li.fi and set `HALO_BRIDGE_LIFI_KEY`. `key=yes`: look at LI.FI's status page; it passes by itself |
 | `app_backup_stale` (warning) | The newest copy of the app database is over 3 hours old, or none exists 3 hours after the server started. Trading is not affected | `DC logs --tail 20 app-backup`. If it is not running, `DC up -d --no-build --no-deps app-backup`. Check the host's free disk space (9l) |
 
 ## 9. Market desk
@@ -448,8 +450,9 @@ page replays nothing; it reads what the lab worker saved.
 
 Who: only wallets on `HALO_LAB_OPERATORS` in `.env` (comma-separated 0x addresses). An operator
 signs an EIP-4361 message (request id `lab`) and gets a lab session for 12 hours, at most five per
-wallet. A lab session opens nothing else on the site and no dashboard session opens the lab; a
-wallet taken off the list is out at its next request. Empty: `/lab` answers that the lab is off.
+wallet. The same session opens the operations screen (9s), and nothing else on the site; no
+dashboard session opens either; a wallet taken off the list is out at its next request. Empty:
+`/lab` answers that the lab is off.
 
 What: the server reads results with the read-only role it already has, and queues or cancels a
 study as `halo_lab_submit`, which can insert a study's kind, name and spec and change a study's
@@ -868,15 +871,23 @@ copy, and two things follow from it:
 Every wallet's agent runs inside the one server process: a wallet is a row and a time for its next
 decision, not a container. What limits how many can run at once, in the order it is reached:
 
-| Limit | 20 wallets (default) | 100 wallets |
-|---|---|---|
-| `HALO_MAX_USERS` | 20 | 100 |
-| `HALO_LLM_DAILY_CALLS` (decisions, all wallets) | 3000 | 10000 |
-| `HALO_RESEARCH_DAILY_CALLS` | 6000 | 15000 |
-| `HALO_REFLECT_DAILY_CALLS` | 480 | 1000 |
-| `HALO_CHAT_GLOBAL_DAILY_CALLS` | 600 | 3000 |
-| `HALO_DECISION_CONCURRENCY` | 10 | 20 |
-| `HALO_GRANTEE_MIN_INJ` | 0.05 | 2, and someone who tops the grantee up |
+| Limit | 20 wallets (default) | 100 wallets | 200 wallets |
+|---|---|---|---|
+| `HALO_MAX_USERS` | 20 | 100 | 200 |
+| `HALO_LLM_DAILY_CALLS` (decisions, all wallets) | 3000 | 10000 | 20000 |
+| `HALO_RESEARCH_DAILY_CALLS` | 6000 | 15000 | 30000 |
+| `HALO_REFLECT_DAILY_CALLS` | 480 | 1000 | 2000 |
+| `HALO_CHAT_GLOBAL_DAILY_CALLS` | 600 | 3000 | 6000 |
+| `HALO_DECISION_CONCURRENCY` | 10 | 20 | 30 |
+| `HALO_GRANTEE_MIN_INJ` | 0.05 | 2, and someone who tops the grantee up | 3 |
+
+Speech has a day's total for all owners (`HALO_VOICE_DAILY_CHARS`, `HALO_VOICE_DAILY_HEARS`) and each
+wallet's own share of it (`HALO_VOICE_USER_DAILY_CHARS`, 2000; `HALO_VOICE_USER_DAILY_HEARS`, 20), so a
+few owners cannot spend everyone's day. A line said before costs nothing. A wallet past its share gets
+`VOICE_USER_BUDGET` and the agent writes until 00:00 UTC. `HALO_VOICE_WALLETS` (0x addresses) keeps the voice to
+those wallets, the team's for demonstrations: everyone else, the example account's visitors and the
+rounds' listeners included, gets the agents in writing, with no voice controls shown. Hourly rounds (`HALO_ROUNDS_SEATS`, 150) stay
+at what one signer can enter between :00 and :10 and close from :50, whatever the number of wallets.
 
 The per-wallet daily pools stay as they are, so the model's cost is bounded per wallet whatever the
 totals: about 0.5 USD a month for a wallet in normal use, 2.5 at most (12-02 prices). Give the service
@@ -939,15 +950,16 @@ mainnet, `erc20:0x0c38…4c5d` on testnet): on any other market every call answe
 | Variable | Meaning |
 |---|---|
 | `HALO_BRIDGE` | `on` to offer it. Anything else: no route is asked and nothing is shown |
-| `HALO_BRIDGE_MIN_USD` / `HALO_BRIDGE_MAX_USD` | One transfer, 5 to 250 by default |
+| `HALO_BRIDGE_MIN_USD` / `HALO_BRIDGE_MAX_USD` | One transfer, 5 to 10,000 by default: what is brought beyond the trading account's room stays in the owner's wallet on Injective |
 | `HALO_BRIDGE_DEBRIDGE_MIN_USD` | deBridge's own minimum, 50: its flat fee is 14% of a 20 USD transfer and 3% of 100 |
-| `HALO_BRIDGE_WALLET_DAILY` | Transfers a wallet may send per UTC day, 6 |
+| `HALO_BRIDGE_WALLET_DAILY` | Transfers a wallet may send per UTC day; 0, the default since 2026-12-04, is no limit (the hackathon counts what comes into Injective). At most 10 may be on their way at once |
 | `HALO_BRIDGE_DEBRIDGE_REFERRAL` | Our referral code at deBridge. Written into each order on chain: the proof that an order came through here |
 | `HALO_BRIDGE_SKIP_KEY` | Skip Go API key, optional. Secret |
 | `HALO_BRIDGE_LIFI_MIN_USD` | LI.FI's own minimum, 10: it keeps more than its usual share of a very small transfer |
 | `HALO_BRIDGE_LIFI_KEY` | LI.FI API key. Secret. Needed to run it: see below |
 | `HALO_BRIDGE_LIFI_INTEGRATOR` | The name each LI.FI transfer carries on chain, `halotrade`: the proof that it came through here |
 | `HALO_BRIDGE_RPC_<chain id>`, `HALO_BRIDGE_INJ_EVM_RPC` | Our own node instead of the public one. https, never sent to the page |
+| `HALO_BRIDGE_LOGS_RPC_<chain id>` | The node asked for `eth_getLogs` when a reported transaction went missing (below). Defaults: our own node if set, else publicnode for BNB Chain and Base, whose usual public nodes refuse it, else the chain's usual one |
 
 **What we rely on, and what happens when it changes.** The contracts a wallet may be sent to are
 listed in the code (`bridge.CONTRACTS`). If Skip Go, deBridge or LI.FI moves to a new contract, every
@@ -959,8 +971,10 @@ add the address and release. Never add an address because a response contained i
 
 - *It needs a key to be run.* Without `HALO_BRIDGE_LIFI_KEY`, LI.FI answers one address about 75
   quotes in two hours (its `ratelimit-*` response headers say how many are left), and that is every
-  visitor of this site together. Past it, quotes for these sources answer `BRIDGE_UNAVAILABLE` and
-  the other routes go on working. The key comes from LI.FI's partner portal.
+  visitor of this site together. Meanwhile one wallet takes at most 15 of them in two hours. When
+  LI.FI says it was asked too often, it is not asked for 10 minutes, its quotes answer `ROUTE_BUSY`
+  ("try again in a few minutes"; the quick way says to untick it), the other routes go on working,
+  and a `bridge_lifi_limited` alert says so. The key is free and immediate at portal.li.fi.
 - *Its call is pinned.* A wallet is only ever sent the one call
   `swapAndStartBridgeTokensViaPolymerCCTP` (`bridge.LIFI_SEND`) on LI.FI's diamond, and the server
   reads the calldata's words before handing it over (SPEC, "LI.FI's transaction is read word by
@@ -987,8 +1001,8 @@ PY
 
 | State | Meaning |
 |---|---|
-| `quoted` | A quote was given and nothing reported for it. Dropped after about half an hour |
-| `sent` | The wallet reported its transaction; the source chain has not confirmed it yet |
+| `quoted` | A quote was given and nothing reported for it. Dropped after a day: a page that lost its connection or its sign-in reports the transaction when it is back |
+| `sent` | The wallet reported its transaction; the source chain has not confirmed it yet. Not on the source chain after 30 minutes: the transaction a wallet sped up is looked for (the token moving from the wallet to the same contract, with the same calldata) and followed instead; failing that `failed` / `SOURCE_NOT_FOUND` with an `inflow_unseen` alert |
 | `arriving` | Confirmed on the source chain as the transaction we handed out. Waiting for the route |
 | `arrived` | Read on Injective: `amount_out` USDC reached the wallet in `dest_tx`. Only these are counted |
 | `failed` | `TX_MISMATCH` (not the transaction we prepared), `SOURCE_REVERTED`, `SOURCE_NOT_FOUND`, or `CANCELLED` (deBridge or LI.FI returns the funds on the source chain) |
@@ -1014,21 +1028,32 @@ same limits (a quote a session may ask for, LI.FI's keyless allowance). Nothing 
 until the card is shown, and nothing moves until the wallet signs. After the arrival the card's
 "Deposit" button signs a deposit as the step's button does. The example account has no such card.
 
+**What the page guards against.** Once the wallet has signed the send, the page never offers Send
+for it again: if the server cannot be told (no connection, the sign-in ran out), it says the transfer
+was sent and offers "Tell the server again", keeps the hash in the browser across a reload, and tells
+the server by itself when it can. A sign-in that runs out while a transfer is on its way is asked for
+again at once (the transfer goes on, and is shown again after). deBridge's flat fee: a wallet with
+less BNB than the fee and the network's is told how much it needs (`FEE_SHORT`) before it is asked to
+approve anything. An amount that would land under the smallest deposit is said before Send, and after
+an arrival the deposit offered counts what was in the wallet already, says what is missing, or what
+stays in the wallet above the account's limit.
+
 **Not there yet.** A new wallet arrives with USDC and no INJ, and the deposit and the grant need a
-little INJ for gas: the page does not provide it. And a wallet's session lasts half an hour, so on
-the slow route the page may ask to sign in again while a transfer is on its way; the transfer goes on
-and is shown again after signing in.
+little INJ for gas: the page does not provide it (where `HALO_PAY_USER_GAS` is on, the site pays it).
 
 ## 9o. Wallet apps through Reown's AppKit (`HALO_REOWN_PROJECT_ID`)
 
-Off while the setting is empty. With a project id, the wallet chooser gets a last row, "Other
-wallets", below MetaMask, Trust Wallet and Bitget Wallet: AppKit lists the browser extensions that
-announce themselves (OKX's, Binance's, Rabby's and the rest), and wallet apps, by a QR code on a
-computer or a hand-over to the app on a phone. MetaMask, Trust Wallet, Bitget Wallet, OKX and
-Binance come first in its list. It is set up as HaloArena's site has it: the same package versions
-pinned, one copy of AppKit forced by `overrides` in `web/package.json` (two copies and its window
-never opens), the same features off, extensions included. Two differences: Coinbase's own SDK is
-off (its smart wallet cannot sign Injective's transactions), and its usage analytics are off. Off is not silent: AppKit posts two events to
+Off while the setting is empty. With a project id, a computer connects only by scanning Bitget
+Wallet's QR code with the Bitget Wallet app: "Connect wallet" opens AppKit straight at that code, and
+Bitget Wallet's browser extension is not used (it does not work with the Bitget Wallet app; team
+decision of 2026-12-04). `HALO_WALLET_EXTENSION=on` brings the extension back on computers. On a
+phone the chooser offers the page inside the Bitget Wallet app's own browser, or "Bitget Wallet app",
+which stays in the phone's browser and hands over to the app for each signature. Any wallet app can
+scan the code, so one that connects under another name is let go and the chooser says only Bitget
+Wallet works. Without a project id the extension is the computer's only way in, so it stays. It is set up as HaloArena's site has it: the same package versions pinned, one copy of
+AppKit forced by `overrides` in `web/package.json` (two copies and its window never opens), the same
+features off. Two differences: AppKit offers only WalletConnect here, since the page reaches
+extensions itself, and its usage analytics are off. Off is not silent: AppKit posts two events to
 `pulse.walletconnect.org` whatever the switch says, that it started and that a wallet connected,
 which is how Reown counts a project's monthly users.
 
@@ -1148,8 +1173,8 @@ so `HALO_GRANTEE_MIN_INJ` should allow for both.
 | Variable | Meaning |
 |---|---|
 | `HALO_PAY_USER_GAS` | `on` to pay. Anything else: owners pay from their own INJ, as before |
-| `HALO_PAY_USER_GAS_DAILY` | Fees paid per wallet per UTC day, 12 |
-| `HALO_PAY_USER_GAS_GLOBAL_DAILY` | All wallets together, 2,000 |
+| `HALO_PAY_USER_GAS_DAILY` | Fees paid per wallet per UTC day, 100 (12 before 2026-12-04) |
+| `HALO_PAY_USER_GAS_GLOBAL_DAILY` | All wallets together, 20,000: about 2 INJ at most (2,000 before) |
 
 Reading what was paid: `SELECT kind, COUNT(*) FROM gas_paid GROUP BY kind`. A refusal is logged as
 "a fee was not paid: <code>" and the page goes on with the wallet's own INJ. Verified on testnet on
@@ -1175,6 +1200,50 @@ second) and the round card at the top of the page.
   stuck in `closing` for minutes means the close is failing: the `close_failed` alert says the same.
   `decisions` rows of kind `round` hold each entry's size, mark, stop and result.
 - **Kill switch**: refuses round entries like any entry; closes still go out.
+- **The debate** (`docs/ROUNDS.md`): on by itself when a model is configured. `HALO_ROUNDS_TALK=off`
+  gives the fixed lines with no model call. `HALO_ROUNDS_TALK_DAILY_CALLS` (200) caps the calls, about
+  120 a day; `SELECT * FROM llm_usage WHERE lane='rounds'` shows calls and tokens. A round whose call
+  failed opens on the rule within 40 s; `rounds.call_source` and the log lines ending
+  `fixed lines instead` say so. `HALO_ROUNDS_VOICE_DAILY_CHARS` (30000) caps the
+  characters spoken aloud per UTC day (`voice_usage` rows `rounds:<day>`).
+
+## 9s. Operations screen (`/ops`)
+
+`/ops` on the site (`web/src/ops.js`, `src/halo_trade/ops_web.py`): the service as it runs, for the
+team, without a shell. Read-only: nothing on it changes anything. The kill switch, a risk reset and
+hiding a strategy stay with `scripts/ops.py` (section 7).
+
+**Who.** The wallets on `HALO_LAB_OPERATORS`, with the lab's own sign-in (9f): the same signed message
+(request id `lab`), the same 12-hour sessions, kept under the same key in the tab, so a tab signed in
+to `/lab` is signed in to `/ops` too. Unlike the lab it needs no market database, so it also works on
+the mainnet house deployment (section 11) once `HALO_LAB_OPERATORS` is in its `.env`. Any other
+wallet is refused before a challenge is stored, and a wallet taken off the list is out at its next
+request. Empty list: `/ops` answers `OPS_OFF`.
+
+**What it never shows.** Keys, tokens, session or token hashes, URLs, paths, chat ids, the model's
+words, and every setting but the numeric caps and on/off switches it compares against. The invited
+list (`HALO_ALLOWED_WALLETS`) and the voice list show as counts. Wallets show as their public 0x address.
+
+**How it reads.** Each panel is one JSON call under `/ops/api/` (`users`, `money`, `agents`,
+`server-key`, `spend`, `rounds`, `alerts`), computed at most once every 10 s whoever asks. The
+database is read on a read-only connection of its own in a worker thread, so a panel never holds up
+the loop that protects positions. The one chain read of its own is the grantee's INJ balance, at most
+once a minute. The page reads every panel every 30 s while its tab is visible.
+
+| Panel | What it shows | Amber / red |
+|---|---|---|
+| Users | Signed up by status, agents running, slots held against `HALO_MAX_USERS` (the same count `/onboard` refuses `USERS_FULL` on), invited and joined, sign-ups a day, the newest 20, wallet apps | Slots at 80 % / 100 % |
+| Money | Each wallet's equity, available, position and unrealized P&L from the watcher's own read of the last 2 minutes (else the newest equity record, marked "record"), deposits and withdrawals over 7 days read from that record, USDC brought from other chains and transfers still waiting | Equity near `HALO_MAX_EQUITY_USD`; a transfer in `check` is red |
+| Agent health | Decisions an hour (decided, skipped, failed), skip and failure codes, order codes, `SIGNER_BUSY` in the last hour and day, the signer (held, waiting, entries waiting against 3), transactions by purpose with signed-to-final times, open transactions, each wallet's last check and last problem | An open tx at 60 s / 120 s (`tx_unknown`); a wallet 5 min past its next check |
+| Server key | The grantee's INJ against `HALO_GRANTEE_MIN_INJ`, fees paid for owners today against `HALO_PAY_USER_GAS_GLOBAL_DAILY` and each wallet's against `HALO_PAY_USER_GAS_DAILY`, 7 days of fees | INJ under twice the floor / under it |
+| AI and voice | Each lane's calls today against its own pool (`*_DAILY_CALLS`), the busiest wallet against its share, tokens a day, speech and spoken questions against `HALO_VOICE_*` and each wallet's share, the rounds' and example account's speech | Every cap at 80 % / 100 % |
+| Hourly rounds | Members against `HALO_ROUNDS_MAX_MEMBERS`, the last 24 rounds: picks against `HALO_ROUNDS_SEATS`, filled, missed, refused, not filled and their codes, the call and the winner | Seats full is red: the next wallet is not seated |
+| Alerts and backups | Watcher heartbeat, kill switch, who alerts reach, the chain stream, throttled reads, the newest app-DB copy (9l) and the database's size, alerts of the last 24 h by kind and of the last 7 days with what each means and what to do (section 8) | Heartbeat over 60 s; backup 2 h / 3 h old |
+
+The figures it cannot know: the INJ each paid fee cost (`gas_paid` keeps the count, not the amount),
+a deposit or withdrawal while a position is open and moving (the record cannot tell it from P&L, as
+on the dashboard), and anything about a wallet the watcher has not read in 2 minutes beyond its
+newest equity record. Times are UTC, and a day is the UTC day every cap counts.
 
 ## 10. Residual risks
 

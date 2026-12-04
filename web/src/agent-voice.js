@@ -24,6 +24,9 @@ const ANNOUNCE_KEY = "halo-agent-announce";
 const LANG_KEY = "halo-agent-lang";
 const BIG_KEY = "halo-agent-big";
 const MET_KEY = "halo-agent-met"; // the panel was opened once: the button's bubble has done its job
+const TEASED_KEY = "halo-agent-teased"; // this tab showed the hello bubble already (sessionStorage)
+const TEASER_MS = 8_000; // the hello stays this long, once a session, then the button is only the face
+const BUBBLE_MS = 9_000; // a line said outside the panel (just started) stays this long
 // The Live2D trial: a character with a Live2D model is drawn with it only in a browser that asked for
 // it with ?face=live2d (?face=art goes back), and only where the server offers the player.
 const FACE_KEY = "halo-agent-face";
@@ -46,6 +49,7 @@ const WORDS = {
   serverOff: "Voice is off on this server, so the agent writes instead.",
   noVoice: "This character has no voice yet, so it writes instead.",
   budget: "Today's speaking time is used up, so the agent writes instead.",
+  userBudget: "You have used today's voice. It comes back at 00:00 UTC; until then the agent writes.",
   micBlocked: "The microphone is blocked. Allow it for this site in your browser, then try again.",
   notHeard: "I did not catch that. Try again, or type it.",
   demoNote: "In this example I say a short recorded tour. My answers here are written.",
@@ -81,6 +85,22 @@ function store(key, value) {
     localStorage.setItem(key, value);
   } catch {
     // A convenience only.
+  }
+}
+
+function teasedThisTab() {
+  try {
+    return sessionStorage.getItem(TEASED_KEY) === "yes";
+  } catch {
+    return false;
+  }
+}
+
+function markTeased() {
+  try {
+    sessionStorage.setItem(TEASED_KEY, "yes");
+  } catch {
+    // Without storage the bubble shows once per page instead.
   }
 }
 
@@ -134,8 +154,15 @@ export function createAgentVoice(host) {
     voice: stored(VOICE_KEY) === "on" ? true : stored(VOICE_KEY) === "off" ? false : null,
     announceOn: stored(ANNOUNCE_KEY) !== "off",
     lang: startLang(stored(LANG_KEY), browserLangs()), // the browser's language until the owner picks one
-    big: stored(BIG_KEY) === "on",
+    // The face's size as the owner chose it ("on", "off"), or null: then big until the visitor asks
+    // something (the example's tour plays with it big), and small once they talk (`short`).
+    big: stored(BIG_KEY) === "on" ? true : stored(BIG_KEY) === "off" ? false : null,
+    short: true,
     met: stored(MET_KEY) === "yes",
+    teased: teasedThisTab(),
+    teaserTimer: null,
+    bubble: "", // a line said outside the panel, on the button's bubble for a few seconds
+    bubbleTimer: null,
     greeted: false, // once per page: the first time the panel opens
     pendingGreeting: false, // opened before the character list arrived
     tourRun: 0, // bumped to stop a tour that is playing
@@ -151,6 +178,11 @@ export function createAgentVoice(host) {
     loading: false,
   };
   const player = face.available ? new face.SpeechPlayer() : null;
+
+  // The size the face shows at: the owner's choice, else big while the conversation is short.
+  function faceBig() {
+    return (state.big ?? state.short) && !state.settingsOpen;
+  }
 
   function enlarge() {
     state.big = true;
@@ -198,6 +230,11 @@ export function createAgentVoice(host) {
     paint();
   }
 
+  /** The signed-in wallet for the voice routes (HALO_VOICE_WALLETS), or an empty body: asked as anyone. */
+  function who() {
+    return (host.who && host.who()) || {};
+  }
+
   function voiceOn() {
     return state.voice ?? host.demo();
   }
@@ -234,7 +271,7 @@ export function createAgentVoice(host) {
     els.panel.classList.toggle("has-face", shown);
     // The settings show every face to pick from, so while they are open the big face steps back to
     // the header: the two together left the conversation no room and pushed the box to type in out.
-    const big = state.big && !state.settingsOpen;
+    const big = faceBig();
     els.panel.classList.toggle("face-big", shown && big);
     els.panel.classList.toggle("is-speaking", shown && state.speaking && voiceOn());
     els.panel.classList.toggle("is-listening", shown && state.listening);
@@ -287,9 +324,38 @@ export function createAgentVoice(host) {
     els.launchFace.parentElement.classList.toggle("is-speaking", Boolean(icon) && state.speaking && voiceOn());
     els.askInput.placeholder = shown ? `Ask ${name} anything` : "Ask your agent anything";
     els.chatInput.placeholder = shown ? `Message ${name}` : "Message your agent";
-    els.teaser.hidden = !icon || state.met;
-    els.teaserHello.textContent = icon ? `Hi, I'm ${name}!` : "";
-    els.teaserText.textContent = demo ? WORDS.teaserDemo : WORDS.teaser;
+    // The hello over the button: once a tab, for a few seconds, so it never sits over the page's
+    // controls for long. A line said outside the panel (just started) uses the same bubble.
+    const hello = Boolean(icon) && !state.met && !state.teased;
+    if (hello && !state.teaserTimer) {
+      state.teaserTimer = setTimeout(() => {
+        state.teased = true;
+        markTeased();
+        paint();
+      }, TEASER_MS);
+    }
+    els.teaser.hidden = !icon || !(state.bubble || hello);
+    els.teaserHello.textContent = icon ? (state.bubble ? name : `Hi, I'm ${name}!`) : "";
+    els.teaserText.textContent = state.bubble || (demo ? WORDS.teaserDemo : WORDS.teaser);
+  }
+
+  /** A line the agent says outside the panel, on the button's bubble for a few seconds. */
+  function hello(text) {
+    state.bubble = String(text || "");
+    clearTimeout(state.bubbleTimer);
+    state.bubbleTimer = setTimeout(() => {
+      state.bubble = "";
+      paint();
+    }, BUBBLE_MS);
+    paint();
+  }
+
+  /** How many questions the visitor has asked: the face is big until the first, then steps back. */
+  function conversation(asked) {
+    const short = asked === 0;
+    if (short === state.short) return;
+    state.short = short;
+    paint();
   }
 
   // One choice of a radio group (characters, languages): checked, and the one Tab lands on.
@@ -408,7 +474,7 @@ export function createAgentVoice(host) {
   /** Whether this server lets the example hear and speak. Anything but a clear yes is a no. */
   async function demoVoice() {
     try {
-      return (await host.request("/demo/voice/config")).voice === true;
+      return (await host.request("/demo/voice/config", who())).voice === true;
     } catch {
       return false;
     }
@@ -416,7 +482,7 @@ export function createAgentVoice(host) {
 
   async function init() {
     try {
-      state.config = host.demo() ? { ...(await host.request("/img/characters.json")), voice: await demoVoice() } : await host.request("/onboard/voice/config");
+      state.config = host.demo() ? { ...(await host.request("/img/characters.json")), voice: await demoVoice() } : await host.request("/onboard/voice/config", who());
     } catch {
       state.config = { voice: false, characters: [] };
     }
@@ -510,6 +576,7 @@ export function createAgentVoice(host) {
   function reasonNote(reason) {
     if (reason === "NO_VOICE") flash(WORDS.noVoice);
     else if (reason === "VOICE_BUDGET") flash(WORDS.budget);
+    else if (reason === "VOICE_USER_BUDGET") flash(WORDS.userBudget);
   }
 
   /** A chat reply arrived: from `/onboard/voice/chat`, or the example's scripted answer, said through
@@ -521,7 +588,7 @@ export function createAgentVoice(host) {
     if (host.demo() && voiceOn() && serverVoice() && body.reply) {
       const character = state.current;
       try {
-        said = { ...body, ...(await host.request("/demo/voice/speak", { character: character.id, lang: HANGUL.test(body.reply) ? "ko" : "en", text: String(body.reply) })) };
+        said = { ...body, ...(await host.request("/demo/voice/speak", { character: character.id, lang: HANGUL.test(body.reply) ? "ko" : "en", text: String(body.reply), ...who() })) };
       } catch {
         said = body; // said without sound
       }
@@ -559,7 +626,7 @@ export function createAgentVoice(host) {
       let alignment = line.alignment;
       if (voiceOn() && live) {
         try {
-          const said = await host.request("/demo/voice/speak", { character: character.id, lang, text: line.text });
+          const said = await host.request("/demo/voice/speak", { character: character.id, lang, text: line.text, ...who() });
           audio = said.audio || null;
           alignment = said.alignment || null;
         } catch {
@@ -617,6 +684,7 @@ export function createAgentVoice(host) {
    *  the example's tour, or the owner's agent greeting them aloud. Opened with a question, it answers. */
   function opened(asked = false) {
     player?.unlock().catch(() => {});
+    state.bubble = "";
     if (!state.met) {
       state.met = true;
       store(MET_KEY, "yes");
@@ -724,13 +792,13 @@ export function createAgentVoice(host) {
         const blob = new Blob(chunks, { type: mime });
         const audio = { mime, lang: state.lang, audio_base64: base64Of(await blob.arrayBuffer()) };
         const heard = demo
-          ? await host.request("/demo/voice/hear", audio)
+          ? await host.request("/demo/voice/hear", { ...audio, ...who() })
           : await host.request("/onboard/voice/hear", { eth_address: session.eth, session: session.session, ...audio });
         const text = String(heard.text || "").trim();
         if (text) host.heard(text);
         else flash(WORDS.notHeard);
-      } catch {
-        flash(WORDS.notHeard);
+      } catch (error) {
+        flash(error && error.code === "VOICE_USER_BUDGET" ? WORDS.userBudget : WORDS.notHeard);
       } finally {
         paint();
       }
@@ -761,12 +829,21 @@ export function createAgentVoice(host) {
     if (state.lang === pick.dataset.lang) return;
     state.lang = pick.dataset.lang === "ko" ? "ko" : "en";
     store(LANG_KEY, state.lang);
+    window.dispatchEvent(new CustomEvent("halo-lang", { detail: state.lang })); // the round card follows
     if (host.demo()) {
       stopTour();
       previewVoice();
     }
     paint(); // the example's voice is its recordings, which are per language
   };
+  // One language for the page: the round card's switch sets the agent's too.
+  window.addEventListener("halo-lang", (event) => {
+    const lang = event.detail === "ko" ? "ko" : "en";
+    if (lang === state.lang) return;
+    state.lang = lang;
+    store(LANG_KEY, lang);
+    paint();
+  });
   els.character.addEventListener("click", (event) => {
     const pick = event.target.closest("[data-id]");
     if (pick) chooseCharacter(pick);
@@ -793,7 +870,7 @@ export function createAgentVoice(host) {
   els.mic.addEventListener("click", listen);
   els.big.addEventListener("click", () => {
     // From the face as it shows: a face kept small by open settings grows, and the settings close.
-    state.big = !(state.big && !state.settingsOpen);
+    state.big = !faceBig();
     if (state.big) state.settingsOpen = false;
     store(BIG_KEY, state.big ? "on" : "off");
     paint();
@@ -814,5 +891,5 @@ export function createAgentVoice(host) {
     paint();
   }
 
-  return { spoke, announce, request, opened, closed, asking, intro, compact, sync: paint };
+  return { spoke, announce, request, opened, closed, asking, intro, compact, hello, conversation, sync: paint };
 }

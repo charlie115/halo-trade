@@ -4,9 +4,11 @@ providers and chain nodes are an httpx mock transport answering in the shapes re
 ones (tests/fixtures/bridge)."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import sqlite3
+from dataclasses import replace
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -138,7 +140,7 @@ async def test_sources_show_what_the_wallet_holds_on_each_chain(s, world):
     assert (arbitrum["chain"], arbitrum["symbol"], arbitrum["balance"], arbitrum["has_gas"], arbitrum["provider"]) == ("Arbitrum Sepolia", "USDC", "37.25", True, "circle")
     assert (base["balance"], base["has_gas"]) == ("0", False)
     assert (ethereum["balance"], ethereum["has_gas"]) == (None, None)  # a node that cannot be read hides nothing else
-    assert (arbitrum["min_usd"], arbitrum["max_usd"]) == ("5", "250")
+    assert (arbitrum["min_usd"], arbitrum["max_usd"]) == ("5", "10000")
     assert arbitrum["wallet_chain"] == {"name": "Arbitrum Sepolia", "rpc": ARB_SEPOLIA.public_rpc, "explorer": "https://sepolia.arbiscan.io", "native": "ETH"}
     assert body["dest"] == {"chain_id": 1439, "usdc": TEST_DEST.usdc} and body["transfers"] == []
     assert world.asked(urlsplit(ARB_SEPOLIA.rpc).netloc)[0]["params"][0]["data"] == bridge.BALANCE_OF + bridge._word(wallet.address)
@@ -192,7 +194,7 @@ async def test_no_approval_step_when_the_wallet_already_allowed_enough(s, world)
 
 
 @pytest.mark.parametrize(("amount", "source", "status", "code"), [
-    ("4.99", ARB_SEPOLIA, 400, "AMOUNT_BELOW_MIN"), ("250.01", ARB_SEPOLIA, 400, "AMOUNT_OVER"), ("20.0000001", ARB_SEPOLIA, 400, "AMOUNT_INVALID"),
+    ("4.99", ARB_SEPOLIA, 400, "AMOUNT_BELOW_MIN"), ("10000.01", ARB_SEPOLIA, 400, "AMOUNT_OVER"), ("20.0000001", ARB_SEPOLIA, 400, "AMOUNT_INVALID"),
     ("-20", ARB_SEPOLIA, 400, "AMOUNT_INVALID"), ("1e3", ARB_SEPOLIA, 400, "AMOUNT_INVALID"), ("20", BNB_USDT, 400, "SOURCE_UNKNOWN"),
 ])
 async def test_an_amount_or_source_outside_the_rules_asks_no_provider(s, world, amount, source, status, code):
@@ -366,6 +368,43 @@ async def test_a_reverted_or_unknown_source_transaction_fails(s, world):
     assert (await s.status(who, other["id"]))["state"] == "sent"  # the chain has not seen it yet
     s.clock.advance(bridge.SOURCE_UNSEEN_MS)
     assert ((await s.status(await s.again(wallet), other["id"]))["state"], s.row(other["id"])["detail"]) == ("failed", "SOURCE_NOT_FOUND")
+    # Nobody saw it go and no replacement was found: a person is told, in case the wallet shows otherwise.
+    assert [row["detail"] for row in s.ctx.db.execute("SELECT detail FROM alerts WHERE kind='inflow_unseen'")] == [
+        f"id={other['id']} provider=circle chain={ARB_SEPOLIA.chain_id}"]
+
+
+def test_the_search_for_a_replacement_asks_a_node_that_answers_it(world, monkeypatch):
+    main, _ctx, _clock = mainnet(world)
+    rpcs = {chain: main._logs_rpc[chain] for chain in (1, 42161, 8453, 56)}
+    assert rpcs == {1: bridge.SOURCES["mainnet"][2].rpc, 42161: ARB_USDC.rpc, 8453: "https://base-rpc.publicnode.com", 56: "https://bsc-rpc.publicnode.com"}
+    monkeypatch.setenv("HALO_BRIDGE_RPC_56", "https://private.example/bsc")  # our own node is asked first
+    monkeypatch.setenv("HALO_BRIDGE_LOGS_RPC_8453", "https://logs.example/base")
+    main, _ctx, _clock = mainnet(world)
+    assert (main._logs_rpc[56], main._logs_rpc[8453]) == ("https://private.example/bsc", "https://logs.example/base")
+
+
+async def test_a_transaction_the_wallet_replaced_is_followed_by_its_replacement(s, world):
+    wallet, who = await s.wallet()
+    address = wallet.address.lower()
+    quote = (await s.quote(who)).json()
+    assert (await s.sent(who, quote["id"])).status_code == 200  # never mined: the wallet sped it up, under another hash
+    world.replaced(address, quote, OTHER)
+    stranger = "0x" + "d4" * 32  # the same move by another call is not the replacement
+    world.txs[stranger] = {"hash": stranger, "from": address, "to": quote["steps"][-1]["to"], "input": "0xd1cc447d00"}
+    world.logs.insert(0, {**world.logs[0], "transactionHash": stranger})
+    assert (await s.status(who, quote["id"]))["state"] == "sent"
+    s.clock.advance(bridge.SOURCE_UNSEEN_MS)
+    who = await s.again(wallet)
+    found = await s.status(who, quote["id"])
+    assert (found["state"], found["source_tx"], found["source_url"]) == ("sent", OTHER, f"https://sepolia.arbiscan.io/tx/{OTHER}")
+    asked = [body["params"][0] for body in world.asked(urlsplit(ARB_SEPOLIA.rpc).netloc) if body["method"] == "eth_getLogs"]
+    assert {(ask["address"], tuple(ask["topics"])) for ask in asked} == {(ARB_SEPOLIA.token, (bridge.TRANSFER_TOPIC, "0x" + bridge._word(address), "0x" + bridge._word(quote["steps"][-1]["to"])))}
+    assert int(asked[0]["fromBlock"], 16) < world.block - (bridge.SOURCE_UNSEEN_MS // 1000) / bridge.BLOCK_S[ARB_SEPOLIA.chain_id] and int(asked[-1]["toBlock"], 16) == world.block
+    assert (await s.status(who, quote["id"]))["state"] == "arriving" and world.tracked == [OTHER]  # Skip Go is told of the one that went through
+    world.skip_received(OTHER, MINT)
+    world.minted(address, 19_999_668)
+    assert (await s.status(who, quote["id"]))["state"] == "arrived"
+    assert s.ctx.db.execute("SELECT COUNT(*) FROM alerts").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("logs", [
@@ -438,6 +477,15 @@ async def test_a_node_or_provider_that_cannot_be_read_changes_nothing(s, world):
     assert (await s.status(who, quote["id"]))["state"] == "arrived"
 
 
+async def test_a_transfer_that_cannot_be_read_for_too_long_still_reaches_a_person(s, world):
+    _address, _who, quote = await s.on_the_way()
+    world.down.add("api.skip.build")
+    s.clock.advance(bridge.GIVE_UP_MS["circle"])
+    await s.bridge.advance(quote["id"])
+    assert (s.row(quote["id"])["state"], s.row(quote["id"])["detail"]) == ("check", "TIMED_OUT")
+    assert s.alerts() == [f"id={quote['id']} why=TIMED_OUT provider=circle chain={ARB_SEPOLIA.chain_id}"]
+
+
 async def test_one_transfer_is_looked_up_at_most_every_few_seconds(s, world):
     _address, who, quote = await s.on_the_way()
     before = len(world.calls)
@@ -491,28 +539,50 @@ async def test_reporting_rules(s, world):
     again = (await s.quote(who)).json()
     answer = await s.sent(who, again["id"])  # the same transaction for another quote
     assert (answer.status_code, answer.json()["code"]) == (409, "TX_USED") and s.row(again["id"])["state"] == "quoted"
+    # A page that lost its connection, or its sign-in, says so when it is back: hours later is still followed.
+    lost = (await s.quote(who)).json()
+    s.clock.advance(bridge.QUOTE_TTL_MS + 3 * 3_600_000)
+    who = await s.again(wallet)
+    answer = await s.sent(who, lost["id"], "0x" + "e5" * 32)
+    assert (answer.status_code, answer.json()["transfer"]["state"]) == (200, "sent")
     late = (await s.quote(who)).json()
     s.clock.advance(bridge.QUOTE_TTL_MS + bridge.LATE_REPORT_MS + 1)
     answer = await s.sent(await s.again(wallet), late["id"], OTHER)
     assert (answer.status_code, answer.json()["code"]) == (409, "QUOTE_EXPIRED")
 
 
-async def test_a_wallet_has_a_few_open_transfers_and_a_few_a_day(world):
-    s = Stage(world, bridge_wallet_daily=4)
+async def test_a_wallet_has_a_few_open_transfers_and_a_few_a_day_where_a_day_is_set(world):
+    daily = bridge.OPEN_PER_WALLET + 1
+    s = Stage(world, bridge_wallet_daily=daily)
     wallet, who = await s.wallet()
     for index in range(bridge.OPEN_PER_WALLET):
+        s.clock.advance(11_000)  # under the quotes a minute a session may ask
         quote = (await s.quote(who)).json()
         assert (await s.sent(who, quote["id"], "0x" + f"{index:02x}" * 32)).status_code == 200
+    s.clock.advance(11_000)
     answer = await s.quote(who)
-    assert (answer.status_code, answer.json()["code"], answer.json()["limit"]) == (429, "TOO_MANY_OPEN", "open=3")
+    assert (answer.status_code, answer.json()["code"], answer.json()["limit"]) == (429, "TOO_MANY_OPEN", f"open={bridge.OPEN_PER_WALLET}")
     s.ctx.db.execute("UPDATE inflows SET state='failed'")
-    fourth = (await s.quote(who)).json()
-    assert (await s.sent(who, fourth["id"], OTHER)).status_code == 200
+    s.clock.advance(11_000)
+    last = (await s.quote(who)).json()
+    assert (await s.sent(who, last["id"], OTHER)).status_code == 200
     s.ctx.db.execute("UPDATE inflows SET state='failed'")
+    s.clock.advance(11_000)
     answer = await s.quote(who)
-    assert (answer.status_code, answer.json()["code"], answer.json()["limit"]) == (429, "DAILY_LIMIT", "per_day=4")
+    assert (answer.status_code, answer.json()["code"], answer.json()["limit"]) == (429, "DAILY_LIMIT", f"per_day={daily}")
     s.clock.advance(86_400_000)
     assert (await s.quote(await s.again(wallet))).status_code == 200
+
+
+async def test_by_default_a_wallet_may_bring_funds_as_often_as_it_likes(world):
+    s = Stage(world)
+    assert s.ctx.settings.bridge_wallet_daily == 0
+    wallet, who = await s.wallet()
+    for index in range(bridge.OPEN_PER_WALLET * 2):
+        s.clock.advance(11_000)  # under the quotes a minute a session may ask
+        quote = (await s.quote(who)).json()
+        assert (await s.sent(who, quote["id"], "0x" + f"{index:02x}" * 32)).status_code == 200, index
+        s.ctx.db.execute("UPDATE inflows SET state='failed'")  # settled, so only the count a day could stop it
 
 
 async def test_old_unsigned_quotes_are_dropped(s):
@@ -521,6 +591,31 @@ async def test_old_unsigned_quotes_are_dropped(s):
     s.clock.advance(bridge.QUOTE_TTL_MS + bridge.LATE_REPORT_MS + 1)
     second = (await s.quote(await s.again(wallet))).json()
     assert s.row(first["id"]) is None and s.row(second["id"])["state"] == "quoted"
+
+
+async def test_a_flat_fee_the_wallet_cannot_pay_is_said_before_anything_is_signed(s, world, monkeypatch):
+    wallet, who = await s.wallet()
+    real = s.bridge.quote
+
+    async def with_a_fee(*args, **kwargs):  # deBridge's kind of route, on this stage's source
+        return replace(await real(*args, **kwargs), send_value=5 * 10**15, flat_fee=5 * 10**15)
+
+    monkeypatch.setattr(s.bridge, "quote", with_a_fee)
+    coins = (wallet.address.lower(), ARB_SEPOLIA.chain_id)
+    world.wallet_coins[coins] = 10**15
+    answer = await s.quote(who)
+    # The fee, and the network's for the approval and the send at 1 gwei with a fifth more: 0.005 + 460,000 gas.
+    assert (answer.status_code, answer.json()) == (400, {"ok": False, "code": "FEE_SHORT", "limit": "need=0.005552", "has": "0.001", "fee": "0.005"})
+    assert s.ctx.db.execute("SELECT COUNT(*) FROM inflows").fetchone()[0] == 0
+    world.wallet_coins[coins] = 6 * 10**15
+    ok = (await s.quote(who)).json()
+    assert ok["flat_fee"] == {"amount": "0.005", "symbol": "ETH"} and [step["kind"] for step in ok["steps"]] == ["approve", "send"]
+    world.allowances[ARB_SEPOLIA.chain_id] = 10**30
+    world.wallet_coins[coins] = 5_480 * 10**12  # with no approval to pay for: 0.005 + 400,000 gas
+    assert [step["kind"] for step in (await s.quote(who)).json()["steps"]] == ["send"]
+    world.down.add(urlsplit(ARB_SEPOLIA.rpc).netloc)
+    monkeypatch.setattr(s.bridge, "allowance", lambda *args: asyncio.sleep(0, 10**30))
+    assert (await s.quote(who)).status_code == 200  # what cannot be read holds nobody up: the wallet itself still says
 
 
 async def test_wallets_that_went_on_to_open_an_account_are_counted(s, world):
@@ -798,16 +893,43 @@ async def test_a_lifi_swap_may_take_from_the_wallet_only_once(world):
         await main.quote(BASE_ETH, WALLET, 2 * 10**16)
 
 
-async def test_no_lifi_route_and_lifi_being_busy_are_told_apart(world):
-    main, _ctx, _clock = mainnet(world)
+async def test_no_lifi_route_lifi_resting_and_lifi_down_are_told_apart(world):
+    main, ctx, clock = mainnet(world)
     world.lifi_quote_status = 404
     with pytest.raises(Exception) as none:
         await main.quote(ARB_USDT, WALLET, 50_000_000)
     assert (none.value.status, none.value.code) == (409, "ROUTE_UNAVAILABLE")
-    for status in (429, 502):  # asked too often without a key, or its own trouble
-        world.lifi_quote_status = status
-        with pytest.raises(bridge.BridgeUnavailable):
-            await main.quote(ARB_USDT, WALLET, 50_000_000)
+    world.lifi_quote_status = 429  # asked too often, by the whole site without a key
+    with pytest.raises(Exception) as busy:
+        await main.quote(ARB_USDT, WALLET, 50_000_000)
+    assert (busy.value.status, busy.value.code) == (503, "ROUTE_BUSY")
+    assert [(row["kind"], row["detail"]) for row in ctx.db.execute("SELECT kind, detail FROM alerts")] == [("bridge_lifi_limited", "key=no")]
+    world.lifi_quote_status = 200
+    asked = len(world.asked("li.quest"))
+    with pytest.raises(Exception) as resting:
+        await main.quote(ARB_USDT, OTHER_WALLET, 50_000_000)
+    assert (resting.value.code, len(world.asked("li.quest"))) == ("ROUTE_BUSY", asked)  # left alone for a while
+    clock.advance(bridge.LIFI_REST_MS)
+    assert (await main.quote(ARB_USDT, OTHER_WALLET, 50_000_000)).provider == "lifi"
+    world.lifi_quote_status = 502  # its own trouble
+    with pytest.raises(bridge.BridgeUnavailable):
+        await main.quote(ARB_USDT, WALLET, 50_000_000)
+
+
+async def test_without_a_key_one_wallet_takes_only_its_share_of_lifis_quotes(world):
+    main, _ctx, clock = mainnet(world)
+    for _ in range(bridge.LIFI_KEYLESS_PER_WALLET):
+        await main.quote(ARB_USDT, WALLET, 50_000_000)
+    asked = len(world.asked("li.quest"))
+    with pytest.raises(Exception) as busy:
+        await main.quote(ARB_USDT, WALLET, 50_000_000)
+    assert (busy.value.status, busy.value.code, len(world.asked("li.quest"))) == (429, "ROUTE_BUSY", asked)
+    await main.quote(ARB_USDT, OTHER_WALLET, 50_000_000)  # another wallet has its own share
+    clock.advance(bridge.LIFI_KEYLESS_WINDOW_MS)
+    await main.quote(ARB_USDT, WALLET, 50_000_000)
+    keyed, _ctx, _clock = mainnet(world, bridge_lifi_key="ours")
+    for _ in range(bridge.LIFI_KEYLESS_PER_WALLET + 1):
+        await keyed.quote(ARB_USDT, WALLET, 50_000_000)
 
 
 async def test_a_coin_is_valued_by_its_chains_price_feed_or_not_at_all(world):
@@ -883,7 +1005,7 @@ async def test_a_coin_is_sent_with_the_call_and_limited_by_what_it_is_worth(quic
     assert Decimal(quote["min_out"]) < Decimal(quote["expected_out"]) < Decimal(quote["worth"])
     assert not any(body["method"] == "eth_call" and body["params"][0]["data"].startswith(bridge.ALLOWANCE) for body in world.asked(urlsplit(ARB_SEPOLIA.rpc).netloc))
     asked = len(world.asked("li.quest"))
-    for amount, code, limit in (("0.005", "AMOUNT_BELOW_MIN", "min_usd=10"), ("0.2", "AMOUNT_OVER", "max_usd=250")):  # 7.6 and 305 dollars' worth
+    for amount, code, limit in (("0.005", "AMOUNT_BELOW_MIN", "min_usd=10"), ("7", "AMOUNT_OVER", "max_usd=10000")):  # 7.6 and 10,675 dollars' worth
         answer = await quick.quote(who, amount, SEPOLIA_ETH)
         assert (answer.status_code, answer.json()["code"], answer.json()["limit"]) == (400, code, limit)
     world.feed_age_s = bridge.FEED_STALE_MS // 1000 + 1
@@ -966,8 +1088,8 @@ def test_amounts_are_exact():
 @pytest.mark.parametrize(("settings", "names"), [
     ({"bridge_min_usd": Decimal("0")}, "HALO_BRIDGE_MIN_USD"), ({"bridge_min_usd": Decimal("300")}, "HALO_BRIDGE_MIN_USD"),
     ({"bridge_max_usd": Decimal("20000")}, "HALO_BRIDGE_MAX_USD"), ({"bridge_debridge_min_usd": Decimal("1")}, "HALO_BRIDGE_DEBRIDGE_MIN_USD"),
-    ({"bridge_wallet_daily": 0}, "HALO_BRIDGE_WALLET_DAILY"), ({"bridge_debridge_referral": "abc"}, "HALO_BRIDGE_DEBRIDGE_REFERRAL"),
-    ({"bridge_lifi_min_usd": Decimal("1")}, "HALO_BRIDGE_LIFI_MIN_USD"), ({"bridge_lifi_min_usd": Decimal("300")}, "HALO_BRIDGE_LIFI_MIN_USD"),
+    ({"bridge_wallet_daily": -1}, "HALO_BRIDGE_WALLET_DAILY"), ({"bridge_debridge_referral": "abc"}, "HALO_BRIDGE_DEBRIDGE_REFERRAL"),
+    ({"bridge_lifi_min_usd": Decimal("1")}, "HALO_BRIDGE_LIFI_MIN_USD"), ({"bridge_lifi_min_usd": Decimal("20000")}, "HALO_BRIDGE_LIFI_MIN_USD"),
     ({"bridge_lifi_integrator": "halo trade!"}, "HALO_BRIDGE_LIFI_INTEGRATOR"), ({"bridge_lifi_integrator": ""}, "HALO_BRIDGE_LIFI_INTEGRATOR"),
 ])
 def test_settings_that_make_no_sense_stop_the_start(settings, names):

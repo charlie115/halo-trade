@@ -37,6 +37,7 @@ from .onboarding import (
     eth_to_inj,
     invited,
     subaccount_id,
+    voice_allowed,
 )
 
 router = APIRouter()
@@ -80,7 +81,20 @@ def _round_out(found: rounds.Round, db: Any, settings: Any, now: int) -> dict[st
         "winner": found.winner,
         "picks": picks,
         "seats_left": max(0, settings.rounds_seats - sum(picks.values())),
+        # How Mio's side was set: 'ai' (her own call, with her confidence 1-5) or 'rule' (the last hour's move).
+        "call": {"source": found.call_source, "confidence": found.confidence},
+        "lines": [line.out() for line in rounds.lines_of(db, found.id)],
     }
+
+
+@router.get("/rounds/board")
+@_denied
+async def rounds_board(request: Request) -> JSONResponse:
+    """Battle Mio's two tables: who beat her most, and who won most riding with her. Wallets shortened."""
+    ctx = _ctx(request)
+    if not _limiter(request, "rounds_board_limiter", NOW_PER_MIN).allow(_client_key(request, ctx), ctx.clock()):
+        raise rejected(ErrorCode.RATE_LIMITED, limit=f"per_min={NOW_PER_MIN}")
+    return JSONResponse({"ok": True, **rounds.leaderboard(ctx.db)}, headers=NO_STORE)
 
 
 @router.get("/rounds/now")
@@ -107,12 +121,17 @@ async def rounds_now(request: Request) -> JSONResponse:
         "next_starts_ms": None if following is None else following * rounds.HOUR_MS,
         "recent": [
             {
-                "id": r.id, "starts_ms": r.starts_ms, "mio_side": r.mio_side, "winner": r.winner,
+                "id": r.id, "starts_ms": r.starts_ms, "mio_side": r.mio_side, "winner": r.winner, "call_source": r.call_source,
                 "move_pct": None if r.pick_mark is None or r.close_mark is None or r.pick_mark == 0 else str(((r.close_mark - r.pick_mark) / r.pick_mark * 100).quantize(Decimal("0.01"))),
             }
             for r in recent
         ],
         "tally": rounds.tally(ctx.db),
+        "record": rounds.mio_record(ctx.db),
+        # Whether the page can offer to say the lines aloud (`POST /rounds/voice`), and whether to anyone:
+        # with HALO_VOICE_WALLETS set, only to a wallet on it (its status says `voice`).
+        "voice": bool(settings.voice_on and settings.elevenlabs_api_key and settings.rounds_voice_daily_chars > 0),
+        "voice_open": voice_allowed(ctx, None),
     }
     return JSONResponse(body, headers=NO_STORE)
 
@@ -133,8 +152,6 @@ async def rounds_join(request: Request, body: ProofIn) -> JSONResponse:
     prior = _wallet(ctx.db, inj)
     if prior is None or prior["status"] == "revoked":
         raise _Deny(404, "USER_NOT_FOUND")
-    if prior["status"] == "active":
-        raise _Deny(409, "AGENT_RUNNING")  # stop the agent first: the two never trade one wallet
     _check_signature(ctx, "rounds", eth, inj, body.signature, ctx.clock())
     sub = subaccount_id(eth)
     grant = await ctx.chain.check_grant(inj, sub)
@@ -152,8 +169,6 @@ async def rounds_join(request: Request, body: ProofIn) -> JSONResponse:
         wallet = _wallet(db, inj)
         if wallet is None or wallet["status"] == "revoked":
             raise _Deny(404, "USER_NOT_FOUND")
-        if wallet["status"] == "active":
-            raise _Deny(409, "AGENT_RUNNING")
         current = rounds.member(db, wallet["id"])
         if current is None or not current.active:
             if rounds.active_members(db) >= settings.rounds_max_members:
@@ -218,6 +233,9 @@ async def rounds_me(request: Request, body: TokenIn) -> JSONResponse:
                 "wins": sum(1 for p in finished if Decimal(p.pnl_usd) > 0),
                 "pnl_usd": str(sum((Decimal(p.pnl_usd) for p in finished), Decimal(0))),
             },
+            # Battle Mio: the wallet's whole record against her, and each listed pick's outcome.
+            "battle": rounds.battle_record(ctx.db, user_id),
+            "battles": {str(p.round_id): p.battle() for p in picks},
         },
         headers=NO_STORE,
     )

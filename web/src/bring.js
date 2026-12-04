@@ -6,7 +6,7 @@ import { ApiError, api } from "./api.js";
 import { WalletError, getProvider, toWalletError } from "./wallet.js";
 import {
   amountForUsd, amountProblem, canBring, chainHex, chainParams, costWords, emptyWords, errorWords, etaWords, holdingWords, limitWords, nothingToBring, pickSource, pollDelay, progressOf,
-  receiveWords, settled, signWords, sourceKey, suggestAmount, transferWords, trim,
+  receiveWords, settled, shortWords, signWords, sourceKey, suggestAmount, transferWords, trim, unreportedWords,
 } from "./bring-model.js";
 
 const PENDING_KEY = "halo-bring-pending";
@@ -14,6 +14,8 @@ const MINED_POLL_MS = 2_000;
 const MINED_TIMEOUT_MS = 5 * 60_000;
 const UNKNOWN_CHAIN = 4902; // EIP-3085: the wallet has never been told of this chain
 const TYPING_MS = 700; // the cost is asked for once the amount has stopped changing this long
+// What the server says about a reported transfer that will never change: the page stops offering to report it.
+const REFUSED_FOR_GOOD = new Set(["QUOTE_EXPIRED", "TX_USED", "ALREADY_SENT", "INFLOW_NOT_FOUND"]);
 
 function node(tag, className, text) {
   const made = document.createElement(tag);
@@ -24,6 +26,8 @@ function node(tag, className, text) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A send the wallet signed, until the server has it: {eth, id, hash, chain, url}. Kept across a reload
+// and a new sign-in, so the transfer is reported then, and never offered to be sent again meanwhile.
 function readPending(eth) {
   try {
     const saved = JSON.parse(localStorage.getItem(PENDING_KEY) || "null");
@@ -90,15 +94,20 @@ async function mined(hash) {
  * Injective for the smallest deposit, or null while its balance there is not known; `room()` is how
  * much more the trading account may take, for an amount when nothing is lacking. `onArrived(transfer)`
  * runs once when one lands. `onLacking(yes)` hears whether the wallet has too little to deposit and
- * this block is there to help, so the page can put the deposit form aside meanwhile.
+ * this block is there to help, so the page can put the deposit form aside meanwhile. `onSessionEnd()`
+ * is told when the server says the sign-in ran out: the page asks for it again, and a transfer on its
+ * way is picked up from the server's list (or from this browser, if it was not reported yet) after.
  *
  * The cost is asked for by itself, once a source and an amount are there and the block is open, and
  * again when either changes: the reader's one step is Send. The agent's chat drives the same transfer
  * from a card (`createBringCard`), through `prepare` and `send`. */
-export function createBring(root, { who, lacking, room = () => 0, onArrived, onLacking = () => {} }) {
+export function createBring(root, { who, lacking, room = () => 0, onArrived, onLacking = () => {}, onSessionEnd = () => {} }) {
+  // `unreported`: a send the wallet signed that the server has not taken yet (phase "reporting" while
+  // it is being told, "unreported" when that failed). From the signature on, nothing here sends it again.
   const view = {
     sources: null, picked: null, quote: null, transfer: null, phase: "idle", doing: "", error: "", loadedFor: null, off: false, typed: false, opened: false,
-    fast: false, followToken: 0, startedMs: 0, putAside: new Set(), askedFor: null, claim: 0,
+    fast: false, followToken: 0, startedMs: 0, putAside: new Set(), askedFor: null, claim: 0, unreported: null,
+    allChains: false, // chains holding nothing are folded under "Other chains" until asked for
   };
   const listeners = new Set();
   let typingTimer = null;
@@ -122,7 +131,9 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
   const fastBox = node("input");
   fastBox.type = "checkbox";
   fastBox.id = "bring-fast";
-  fastLabel.append(fastBox, node("span", "", "Send it the quick way: seconds instead of minutes, for a small share of the amount"));
+  fastLabel.append(fastBox, node("span", "", "Send it the quick way: seconds instead of minutes, for a small fee"));
+  const others = node("button", "inline bring-others");
+  others.type = "button";
   const hint = node("p", "bring-note small");
   // A wallet with nothing on any of these chains: what to do, and a way to look again once it has.
   const empty = node("p", "bring-note bring-empty");
@@ -135,6 +146,8 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
     cost.append(node("dt", "", label), costRows[key]);
   }
   const signs = node("p", "bring-note");
+  // What arrives would still leave the wallet short of the smallest deposit.
+  const short = node("p", "bring-note bring-short is-caution");
   const costButton = node("button", "", "See the cost");
   costButton.type = "button";
   costButton.id = "bring-cost-btn";
@@ -143,7 +156,7 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
   sendButton.id = "bring-send-btn";
   const actions = node("div", "bring-actions");
   actions.append(costButton, sendButton, recheck);
-  form.append(sourcesBox, empty, amountLabel, fastLabel, hint, cost, signs, actions);
+  form.append(sourcesBox, others, empty, amountLabel, fastLabel, hint, cost, signs, short, actions);
 
   const following = node("div", "bring-following");
   const status = node("p", "bring-status");
@@ -152,7 +165,9 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
   const links = node("p", "bring-note small bring-links");
   const againButton = node("button", "inline", "Bring more");
   againButton.type = "button";
-  following.append(status, steps, links, againButton);
+  const retryButton = node("button", "primary", "Tell the server again");
+  retryButton.type = "button";
+  following.append(status, steps, links, retryButton, againButton);
 
   const failure = node("p", "bring-error");
   failure.setAttribute("role", "alert");
@@ -162,7 +177,8 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
   body.append(lead, form, doing, following, failure);
   root.replaceChildren(summary, body);
 
-  const busy = () => ["loading", "quoting", "signing"].includes(view.phase);
+  const busy = () => ["loading", "quoting", "signing", "reporting"].includes(view.phase);
+  const held = () => ["signing", "reporting", "unreported"].includes(view.phase); // a transfer signed, or being signed: no other is started
   // What a quote was last asked for: the source, the amount and the way. A quote for anything else is asked again.
   const wantedKey = () => {
     const source = pickedSource();
@@ -172,11 +188,25 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
 
   function fail(error, source = pickedSource()) {
     const code = error instanceof ApiError || error instanceof WalletError ? error.code : "NETWORK";
-    view.error = errorWords(code, error instanceof ApiError ? error.limit : null, source);
+    view.error = errorWords(code === "ROUTE_BUSY" && view.fast ? "ROUTE_BUSY_FAST" : code, error instanceof ApiError ? error.limit : null, source);
+  }
+
+  // The server's sign-in ran out: the page asks for it again. True when that was the error.
+  function ended(error) {
+    if (!(error instanceof ApiError && error.code === "SESSION_REQUIRED")) return false;
+    onSessionEnd();
+    return true;
   }
 
   function renderSources() {
     const existing = new Map([...sourcesBox.querySelectorAll("label")].map((label) => [label.dataset.key, label]));
+    // The chains that hold something come first; the rest wait under "Other chains". When none holds
+    // anything, every one shows (the note above them says what to do).
+    const emptyHere = (source) => source.balance !== null && Number(source.balance) === 0;
+    const sources = view.sources || [];
+    const folded = view.allChains || !sources.some((source) => !emptyHere(source)) ? 0 : sources.filter((source) => emptyHere(source) && sourceKey(source) !== view.picked).length;
+    others.hidden = folded === 0;
+    others.textContent = `Other chains (${folded})`;
     for (const source of view.sources || []) {
       const key = sourceKey(source);
       let label = existing.get(key);
@@ -206,7 +236,8 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
       radio.disabled = busy();
       name.textContent = `${source.chain} · ${source.symbol}`;
       holding.textContent = holdingWords(source);
-      label.classList.toggle("is-empty", source.balance !== null && Number(source.balance) === 0);
+      label.classList.toggle("is-empty", emptyHere(source));
+      label.hidden = folded > 0 && emptyHere(source) && key !== view.picked;
     }
     for (const stale of existing.values()) stale.remove();
   }
@@ -233,6 +264,23 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
     againButton.hidden = !settled(transfer) && transfer.state !== "check"; // one being looked into does not hold up the next
   }
 
+  function renderUnreported() {
+    const sent = view.unreported;
+    status.textContent = view.phase === "reporting" ? `Sent on ${sent.chain}. Telling the server to follow it.` : unreportedWords(sent.chain, sent.final);
+    steps.replaceChildren();
+    links.replaceChildren();
+    if (sent.url) {
+      const link = node("a", "", `On ${sent.chain} ↗`);
+      link.href = sent.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      links.append(link);
+    }
+    links.hidden = !sent.url;
+    retryButton.hidden = view.phase !== "unreported" || Boolean(sent.final);
+    againButton.hidden = !sent.final;
+  }
+
   function render() {
     root.hidden = view.off || !who() || view.sources === null;
     const lack = lacking();
@@ -246,10 +294,15 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
     fastLabel.hidden = nothing || !source || !source.fast;
     recheck.hidden = !nothing;
     recheck.disabled = busy();
-    const showFollowing = view.phase === "following" && view.transfer;
+    const showUnreported = Boolean(view.unreported) && (view.phase === "reporting" || view.phase === "unreported");
+    const showFollowing = (view.phase === "following" && view.transfer) || showUnreported;
     form.hidden = Boolean(showFollowing);
     following.hidden = !showFollowing;
-    if (showFollowing) renderTransfer();
+    if (showUnreported) renderUnreported();
+    else if (showFollowing) {
+      retryButton.hidden = true;
+      renderTransfer();
+    }
     renderSources();
     const quoted = view.phase === "quoted" || view.phase === "signing";
     amount.disabled = view.phase === "signing" || view.phase === "loading";
@@ -265,6 +318,8 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
       costRows.takes.textContent = etaWords(quote.eta_s);
       signs.textContent = signWords(quote);
     }
+    short.textContent = view.quote ? shortWords(view.quote, lacking()) : "";
+    short.hidden = !short.textContent;
     const noGas = source && source.has_gas === false;
     hint.textContent = source
       ? noGas
@@ -280,7 +335,7 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
     sendButton.hidden = !quoted;
     sendButton.disabled = busy();
     sendButton.textContent = view.phase === "signing" ? "Waiting for your wallet" : "Send";
-    doing.textContent = view.phase === "quoting" ? "Getting the cost" : view.doing;
+    doing.textContent = view.phase === "quoting" ? "Getting the cost" : showUnreported ? "" : view.doing;
     doing.hidden = !doing.textContent;
     failure.textContent = view.error;
     failure.hidden = !view.error;
@@ -323,11 +378,7 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
         view.transfer = (await api.bridgeStatus(signedIn.eth, signedIn.session, transfer.id)).transfer;
         view.error = "";
       } catch (error) {
-        if (error instanceof ApiError && error.code === "SESSION_REQUIRED") {
-          fail(error);
-          render();
-          return; // signing in again picks it up from the server's list
-        }
+        if (ended(error)) return; // signing in again picks it up from the server's list
         // One missed answer is not news: the next one asks again.
       }
       render();
@@ -335,11 +386,43 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
     if (token === view.followToken && view.transfer.state === "arrived") onArrived(view.transfer);
   }
 
-  async function report(signedIn, id, hash) {
-    writePending({ eth: signedIn.eth, id, hash });
-    const answer = await api.bridgeSent(signedIn.eth, signedIn.session, id, hash);
+  async function report(signedIn, sent) {
+    writePending({ eth: signedIn.eth, ...sent });
+    const answer = await api.bridgeSent(signedIn.eth, signedIn.session, sent.id, sent.hash);
     writePending(null);
     return answer.transfer;
+  }
+
+  /** The wallet sent it: the server is told, and the transfer followed. When the server cannot be told,
+   * the page says so and offers to tell it again; it never offers to send it again. */
+  async function deliver(signedIn, sent) {
+    view.unreported = sent;
+    view.quote = null;
+    view.typed = false;
+    view.phase = "reporting";
+    view.error = "";
+    view.doing = "";
+    render();
+    try {
+      const transfer = await report(signedIn, sent);
+      view.unreported = null;
+      follow(transfer);
+    } catch (error) {
+      if (error instanceof ApiError && REFUSED_FOR_GOOD.has(error.code)) {
+        writePending(null);
+        view.unreported = { ...sent, final: true }; // never to be followed here: said once, then the reader moves on
+      }
+      view.phase = "unreported";
+      fail(error);
+      render();
+      ended(error);
+    }
+  }
+
+  function retry() {
+    const signedIn = who();
+    if (!signedIn || view.phase !== "unreported" || !view.unreported || view.unreported.final) return;
+    deliver(signedIn, view.unreported);
   }
 
   async function load() {
@@ -369,14 +452,14 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
         || (answer.transfers[0]?.state === "check" && !view.putAside.has(answer.transfers[0].id) ? answer.transfers[0] : null);
       if (pending && answer.transfers.some((transfer) => transfer.id === pending.id)) {
         writePending(null); // the server has it already
-      } else if (pending && !open) {
-        try {
-          open = await report(signedIn, pending.id, pending.hash);
-        } catch (error) {
-          if (error instanceof ApiError && error.code !== "NETWORK") writePending(null); // the server will not take it: stop offering it
-        }
+      } else if (pending && !held()) {
+        // Signed here before, and the server never heard of it: tell it now, and until it has, offer nothing else.
+        const { eth: _eth, ...sent } = pending;
+        root.open = true;
+        await deliver(signedIn, { chain: "the source chain", url: null, ...sent });
+        return;
       }
-      if (open && view.phase !== "following" && view.phase !== "signing") {
+      if (open && view.phase !== "following" && !held()) {
         root.open = true;
         follow(open);
         return;
@@ -386,6 +469,7 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
       else if (view.sources === null) view.sources = [];
       if (view.phase === "loading") view.phase = "idle";
       if (!view.off) fail(error);
+      if (ended(error)) return;
     }
     render();
     openIfLacking();
@@ -421,6 +505,7 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
     } catch (error) {
       view.phase = "idle";
       fail(error, source);
+      if (ended(error)) return;
     }
     render();
   }
@@ -433,16 +518,15 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
     view.error = "";
     try {
       let quote = view.quote;
-      for (let index = 0; index < quote.steps.length; index += 1) {
+      while (quote.steps.length) {
         if (Date.now() >= quote.expires_ms) {
           // The approval outlasted the quote: ask again. What was approved still stands, so only the send is left.
           view.doing = "Refreshing the quote";
           render();
           quote = view.quote = await api.bridgeQuote(signedIn.eth, signedIn.session, source.chain_id, source.token, quote.amount_in, Boolean(quote.fast));
-          index = -1;
           continue;
         }
-        const step = quote.steps[index];
+        const [step] = quote.steps;
         view.doing = step.kind === "approve" ? `Approve ${trim(quote.amount_in)} ${quote.symbol} in your wallet` : "Confirm the transfer in your wallet";
         render();
         await onChain(source);
@@ -451,20 +535,19 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
           view.doing = `Waiting for ${source.chain} to confirm the approval`;
           render();
           await mined(hash);
+          // Approved: only the send is left, also when the reader stops here and presses Send again later.
+          quote = view.quote = { ...quote, steps: quote.steps.slice(1) };
           continue;
         }
-        view.doing = "Sent. Telling the server to follow it";
-        render();
-        const transfer = await report(signedIn, quote.id, hash);
-        view.quote = null;
-        view.typed = false;
-        follow(transfer);
+        // On its way from here: whatever happens next, this page never offers to send it again.
+        await deliver(signedIn, { id: quote.id, hash, chain: source.chain, url: `${source.wallet_chain.explorer}/tx/${String(hash).toLowerCase()}` });
         return;
       }
     } catch (error) {
       view.phase = view.quote ? "quoted" : "idle";
       view.doing = "";
       fail(error, source);
+      if (ended(error)) return;
       render();
     }
   }
@@ -480,6 +563,10 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
   amount.addEventListener("keydown", (event) => {
     if (event.key === "Enter") askSoon(0);
   });
+  others.addEventListener("click", () => {
+    view.allChains = true;
+    render();
+  });
   fastBox.addEventListener("change", () => {
     view.fast = fastBox.checked;
     if (view.phase === "quoted") view.phase = "idle";
@@ -493,10 +580,12 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
   costButton.addEventListener("click", askCost);
   recheck.addEventListener("click", load);
   sendButton.addEventListener("click", send);
+  retryButton.addEventListener("click", retry);
   againButton.addEventListener("click", () => {
     view.followToken += 1;
     if (view.transfer) view.putAside.add(view.transfer.id); // read: starting another does not bring it back
     view.transfer = null;
+    view.unreported = null;
     view.phase = "idle";
     view.error = "";
     load();
@@ -509,7 +598,7 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
   /** The chat's card: this source, this many dollars (or what fits), this way. The cost is asked for
    * at once. A transfer already being signed or on its way is left as it is: the card shows that one. */
   async function prepare(wanted) {
-    if (view.phase === "signing" || (view.phase === "following" && view.transfer && !settled(view.transfer))) return;
+    if (held() || (view.phase === "following" && view.transfer && !settled(view.transfer))) return;
     if (view.phase === "following") {
       view.followToken += 1;
       view.transfer = null;
@@ -522,7 +611,7 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
       return;
     }
     if (view.sources === null || view.loadedFor !== signedIn.eth) await load();
-    if (view.phase === "following" || view.phase === "signing") return; // reading the sources found one already on its way
+    if (view.phase === "following" || held()) return; // reading the sources found one already on its way, or one not yet reported
     const source = (view.sources || []).find((found) => found.chain_id === wanted.chain_id && found.token === wanted.token);
     if (!source) {
       view.error = errorWords("SOURCE_UNKNOWN");
@@ -552,13 +641,13 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
       const signedIn = who();
       if (!signedIn) {
         view.followToken += 1;
-        Object.assign(view, { sources: null, picked: null, quote: null, transfer: null, phase: "idle", doing: "", error: "", loadedFor: null, typed: false, fast: false });
+        Object.assign(view, { sources: null, picked: null, quote: null, transfer: null, phase: "idle", doing: "", error: "", loadedFor: null, typed: false, fast: false, unreported: null });
         amount.value = "";
         render();
         return;
       }
       if (view.loadedFor !== signedIn.eth) {
-        Object.assign(view, { sources: null, picked: null, quote: null, transfer: null, phase: "idle", doing: "", error: "", typed: false, fast: false });
+        Object.assign(view, { sources: null, picked: null, quote: null, transfer: null, phase: "idle", doing: "", error: "", typed: false, fast: false, unreported: null });
         load();
         return;
       }
@@ -572,11 +661,13 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
     reload: load,
     prepare,
     send,
+    retry,
     askAgain: askCost,
     /** What the block shows now, for the chat's card: read only. */
     snapshot: () => ({
       phase: view.phase, quote: view.quote, transfer: view.transfer, error: view.error, doing: view.doing,
-      source: pickedSource(), amount: amount.value.trim(), fast: view.fast,
+      source: pickedSource(), amount: amount.value.trim(), fast: view.fast, unreported: view.unreported,
+      short: view.quote ? shortWords(view.quote, lacking()) : "",
     }),
     subscribe(listener) {
       listeners.add(listener);
@@ -591,8 +682,10 @@ export function createBring(root, { who, lacking, room = () => 0, onArrived, onL
 /** The chat's card for a transfer in: what the agent picked, the cost once the route has answered,
  * and the one button the wallet answers to. Then the transfer as it goes, and, once it has arrived,
  * the deposit into the trading account. `deposit(usd)` resolves when the deposit is done and throws
- * a sentence when it is not; `depositable(arrived)` is how much of what arrived the account may take. */
-export function createBringCard(bring, wanted, { deposit, depositable, open }) {
+ * a sentence when it is not; `depositPlan(arrived)` is {usd, short, note}: how much the account may take
+ * now, of what arrived and what was in the wallet already (0 when that is under its minimum: `short`),
+ * and what to say about it (why nothing can go in yet, or what stays in the wallet). */
+export function createBringCard(bring, wanted, { deposit, depositPlan, open }) {
   const card = node("section", "bring-card");
   card.setAttribute("aria-label", "Bring funds to Injective");
   const mine = bring.claim();
@@ -620,7 +713,7 @@ export function createBringCard(bring, wanted, { deposit, depositable, open }) {
   function paint() {
     const stale = bring.claimed() !== mine;
     const now = bring.snapshot();
-    const { quote, transfer, source } = now;
+    const { quote, transfer, source, unreported } = now;
     card.dataset.state = stale ? "stale" : local.dismissed ? "dismissed" : now.phase;
     const rows = [];
     if (source) rows.push(...row("From", `${source.chain} · ${source.symbol}`));
@@ -633,15 +726,25 @@ export function createBringCard(bring, wanted, { deposit, depositable, open }) {
     let error = "";
     let main = null;
     let other = null;
+    let caution = "";
     if (stale) {
       line = "Replaced by a newer one.";
     } else if (local.dismissed) {
       line = "Put aside. Nothing was sent.";
+    } else if (unreported && (now.phase === "reporting" || now.phase === "unreported")) {
+      // Signed and sent: the one thing left is telling the server. Never a second signature.
+      line = now.phase === "reporting" ? `Sent on ${unreported.chain}. Telling the server to follow it.` : unreportedWords(unreported.chain, unreported.final);
+      main = now.phase === "reporting" ? ["Telling the server", true] : unreported.final ? null : ["Tell the server again", false, () => bring.retry()];
+      error = now.error;
     } else if (transfer) {
       line = transferWords(transfer);
-      const arrived = transfer.state === "arrived" ? depositable(Number(transfer.amount_out)) : 0;
-      if (local.deposited !== null) line = `Deposited ${trim(local.deposited)} USDC into your trading account.`;
-      else if (arrived > 0) main = local.depositing ? ["Waiting for your wallet", true] : [`Deposit ${trim(arrived)} USDC`, false, () => depositNow(arrived)];
+      const plan = transfer.state === "arrived" ? depositPlan(Number(transfer.amount_out)) : { usd: 0, note: "" };
+      if (local.deposited !== null) line = `Deposited ${trim(local.deposited)} USDC into your agent's account.`;
+      else {
+        caution = plan.note;
+        if (plan.usd > 0) main = local.depositing ? ["Waiting for your wallet", true] : [`Deposit ${trim(plan.usd)} USDC`, false, () => depositNow(plan.usd)];
+        else if (plan.short) main = ["Bring more", false, () => open()];
+      }
       error = local.depositError;
     } else if (now.phase === "loading" || now.phase === "quoting") {
       line = "Getting the cost";
@@ -649,13 +752,15 @@ export function createBringCard(bring, wanted, { deposit, depositable, open }) {
       line = now.phase === "signing" ? now.doing || "Waiting for your wallet" : signWords(quote);
       main = now.phase === "signing" ? ["Waiting for your wallet", true] : ["Sign in your wallet", false, () => bring.send()];
       if (now.phase !== "signing") other = ["Not now", () => { local.dismissed = true; paint(); }];
+      caution = now.short;
       error = now.error;
     } else {
       error = now.error || "The cost could not be read.";
       main = ["Try again", false, () => bring.prepare(wanted)];
       other = ["Change it", () => open()];
     }
-    note.textContent = transfer || stale || local.dismissed ? "" : "Nothing moves until your wallet signs.";
+    note.textContent = stale || local.dismissed ? "" : caution || (transfer || unreported ? "" : "Nothing moves until your wallet signs.");
+    note.classList.toggle("is-caution", Boolean(caution) && !stale && !local.dismissed);
     note.hidden = !note.textContent;
     status.textContent = line;
     status.hidden = !line;

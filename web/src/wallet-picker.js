@@ -1,58 +1,94 @@
 import { getConfig } from "./api.js";
-import { REOWN, forgetWalletApp, providerFor, reownOptions, selectWallet, walletAppConnected, walletLink } from "./wallet.js";
+import { REOWN, forgetWalletApp, providerFor, qrOnly, reownOptions, selectWallet, useWalletPolicy, walletAppConnected, walletLink } from "./wallet.js";
 
-// The wallets HaloArena's site works with: MetaMask first, as the one to use; Trust Wallet and Bitget
-// Wallet beside it; every other wallet (OKX, Binance, Coinbase and the rest, as an extension or an app
-// by QR code) through AppKit below. The Trading Cup counts addresses, whichever app holds the key.
-const wallets = [
-  { id: "metamask", name: "MetaMask", install: "https://metamask.io/download/", recommended: true },
-  { id: "trust", name: "Trust Wallet", install: "https://trustwallet.com/download" },
-  { id: "bitget", name: "Bitget Wallet", install: "https://web3.bitget.com/en/wallet-download" },
-];
+// Bitget Wallet only: the Trading Cup counts one Bitget Wallet address per person, from sign-up to payout.
+const BITGET = { id: "bitget", name: "Bitget Wallet", install: "https://web3.bitget.com/en/wallet-download" };
+
+export const ONLY_BITGET = "Only Bitget Wallet works here. Scan the code with the Bitget Wallet app.";
+
+/** Connects Bitget Wallet; resolves true once a wallet is chosen. On a computer (with the server's
+ * Reown project and the extension off, wallet.qrOnly) it goes straight to the QR code for the Bitget
+ * Wallet app; elsewhere a chooser offers the app's own browser, the app through WalletConnect, or
+ * the extension where it is allowed. `notice` is a line shown above the choices: why they came back. */
+export async function chooseWallet(path = location.pathname + location.search, notice = "") {
+  let config = null;
+  try {
+    config = await getConfig();
+  } catch {
+    // Without the server's settings only what is in this browser is offered.
+  }
+  useWalletPolicy(config);
+  const reown = reownOptions(config);
+  if (qrOnly(config) && !notice) return throughApp(path, reown);
+  return pick(path, notice, reown, qrOnly(config));
+}
+
+/** AppKit, opened at Bitget Wallet's own QR code (or, on a phone, its hand-over to the app). Another
+ * wallet app can still scan the code: it is let go, and the choice comes back saying why. */
+async function throughApp(path, reown) {
+  try {
+    const { connectReown, disconnectReown, isBitget, reownWalletName } = await import("./reown.js");
+    const provider = await connectReown(reown, { wallet: "bitget" });
+    if (!provider) return false;
+    const name = reownWalletName();
+    if (!isBitget(name)) {
+      await disconnectReown(reown);
+      await forgetWalletApp(reown).catch(() => {});
+      return chooseWallet(path, ONLY_BITGET);
+    }
+    selectWallet(REOWN, provider, name);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // A real link on mobile keeps the app launch inside the user's tap. Opening the app never signs.
-export function chooseWallet(path = location.pathname + location.search) {
+function pick(path, notice, reown, qr) {
   const dialog = document.createElement("dialog");
   dialog.className = "wallet-picker";
   dialog.setAttribute("aria-labelledby", "wallet-picker-title");
   const title = document.createElement("h2");
   title.id = "wallet-picker-title";
-  title.textContent = "Choose your wallet";
+  title.textContent = "Connect Bitget Wallet";
   dialog.append(title);
+  if (notice) {
+    const note = document.createElement("p");
+    note.className = "wallet-notice";
+    note.setAttribute("role", "alert");
+    note.textContent = notice;
+    dialog.append(note);
+  }
   const mobile = window.matchMedia("(pointer: coarse), (max-width: 34rem)").matches;
   let offersAppLink = false;
-  for (const wallet of wallets) {
-    const provider = providerFor(wallet.id);
+  // The app's own browser on a phone, or the extension where it is allowed. Never on a computer
+  // that connects by the QR code only.
+  if (!qr) {
+    const provider = providerFor(BITGET.id);
     const row = document.createElement(provider ? "button" : "a");
     row.className = "wallet-option";
-    const name = document.createElement("b");
-    name.textContent = wallet.name;
-    if (wallet.recommended) {
-      const tag = document.createElement("small");
-      tag.className = "wallet-tag";
-      tag.textContent = "Recommended";
-      name.append(tag);
-    }
-    row.append(name);
+    // On a phone the link opens this page inside the app: said as that, not as the wallet's name, so
+    // it cannot be mistaken for the row below that stays in this browser.
+    row.textContent = !provider && mobile ? "Open HaloTrade in Bitget Wallet" : BITGET.name;
     if (provider) {
       row.type = "button";
     } else {
-      row.href = mobile ? walletLink(wallet.id, path) : wallet.install;
+      row.href = mobile ? walletLink(BITGET.id, path) : BITGET.install;
       if (mobile) offersAppLink = true;
       if (!mobile) {
         row.target = "_blank";
         row.rel = "noopener noreferrer";
       }
       const hint = document.createElement("span");
-      hint.textContent = mobile ? "Open app ↗" : "Install ↗";
+      hint.textContent = mobile ? "Recommended ↗" : "Install ↗";
       row.append(hint);
     }
     // Extensions can finish injecting after the chooser opens.
     row.onclick = (event) => {
-      const available = providerFor(wallet.id);
+      const available = providerFor(BITGET.id);
       if (available) {
         event.preventDefault();
-        selectWallet(wallet.id, available);
+        selectWallet(BITGET.id, available);
         dialog.close("connected");
       }
     };
@@ -62,7 +98,7 @@ export function chooseWallet(path = location.pathname + location.search) {
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "inline";
-    copy.textContent = path.startsWith("/strategies/continue/") ? "Copy draft link" : "Copy page link";
+    copy.textContent = path.startsWith("/strategies/continue/") ? "Or copy the draft link" : "Or copy the link";
     const feedback = document.createElement("p");
     feedback.setAttribute("role", "status");
     feedback.hidden = true;
@@ -90,53 +126,46 @@ export function chooseWallet(path = location.pathname + location.search) {
   cancel.type = "button";
   cancel.textContent = "Cancel";
   cancel.onclick = () => dialog.close();
-  dialog.append(cancel);
-  document.body.append(dialog);
-  // Every other wallet, from this browser: offered where the server names a Reown project. Its window
-  // cannot show over this dialog, so the dialog closes first and hands over.
-  let reown = null;
-  getConfig().then((config) => {
-    reown = reownOptions(config);
-    if (!reown || !dialog.isConnected) return;
+  // The Bitget Wallet app from this browser, through WalletConnect: offered where the server names a
+  // Reown project. Its window cannot show over this dialog, so the dialog closes first and hands over.
+  if (reown) {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "wallet-option";
-    row.textContent = "Other wallets";
+    row.textContent = mobile ? "Connect from this browser" : "Bitget Wallet app";
     const hint = document.createElement("span");
-    hint.textContent = "OKX, Binance, QR code";
+    const usual = mobile ? "Uses WalletConnect" : "Scan a QR code";
+    hint.textContent = usual;
     row.append(hint);
     row.onclick = () => dialog.close(REOWN);
-    cancel.before(row);
-    if (!walletAppConnected()) return;
-    // One wallet app at a time: the one connected before answers again unless it is let go first.
-    hint.textContent = "Connected before";
-    const other = document.createElement("button");
-    other.type = "button";
-    other.className = "inline";
-    other.textContent = "Use another wallet app";
-    other.onclick = async () => {
-      other.disabled = true;
-      await forgetWalletApp(reown).catch(() => {});
-      hint.textContent = "OKX, Binance, QR code";
-      other.remove();
-    };
-    cancel.before(other);
-  }).catch(() => {});
+    dialog.append(row);
+    if (walletAppConnected()) {
+      // One wallet app at a time: the one connected before answers again unless it is let go first.
+      hint.textContent = "Connected before";
+      const other = document.createElement("button");
+      other.type = "button";
+      other.className = "inline";
+      other.textContent = "Use another wallet app";
+      other.onclick = async () => {
+        other.disabled = true;
+        await forgetWalletApp(reown).catch(() => {});
+        hint.textContent = usual;
+        other.remove();
+      };
+      dialog.append(other);
+    }
+  }
+  // Where to sign, once, in small print here rather than above the first button on the page.
+  const host = document.createElement("p");
+  host.className = "wallet-host";
+  host.textContent = `Sign only on ${location.host}.`;
+  dialog.append(cancel, host);
+  document.body.append(dialog);
   return new Promise((resolve) => {
     dialog.addEventListener("close", async () => {
       dialog.remove();
-      if (dialog.returnValue !== REOWN || !reown) {
-        resolve(dialog.returnValue === "connected");
-        return;
-      }
-      try {
-        const { connectReown, reownWalletName } = await import("./reown.js");
-        const provider = await connectReown(reown);
-        if (provider) selectWallet(REOWN, provider, reownWalletName());
-        resolve(Boolean(provider));
-      } catch {
-        resolve(false);
-      }
+      if (dialog.returnValue !== REOWN || !reown) resolve(dialog.returnValue === "connected");
+      else resolve(await throughApp(path, reown));
     }, { once: true });
     dialog.showModal();
   });

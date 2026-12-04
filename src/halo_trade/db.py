@@ -9,7 +9,7 @@ from . import receipts
 _LLM_USAGE = """CREATE TABLE IF NOT EXISTS llm_usage (
   day_id INTEGER NOT NULL,
   user_id INTEGER NOT NULL,
-  lane TEXT NOT NULL CHECK (lane IN ('decision','chat','research','reflect','analyst','studio')),
+  lane TEXT NOT NULL CHECK (lane IN ('decision','chat','research','reflect','analyst','studio','rounds')),
   calls INTEGER NOT NULL DEFAULT 0,
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -426,6 +426,21 @@ CREATE TABLE IF NOT EXISTS round_picks (
   UNIQUE (round_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS round_picks_open ON round_picks(round_id, status);
+-- What the characters say in a round (rounds.py "the debate"): the call at :00, a word at :20, :30
+-- and :40, and the result at :50. Written by the server: the model's words after the checks in
+-- `rounds.accept_lines`, or fixed lines. `seq` orders a slot's lines; both languages are kept.
+CREATE TABLE IF NOT EXISTS round_lines (
+  round_id INTEGER NOT NULL REFERENCES rounds(id),
+  slot TEXT NOT NULL CHECK (slot IN ('open','m20','m30','m40','close')),
+  seq INTEGER NOT NULL,
+  speaker TEXT NOT NULL CHECK (speaker IN ('mio','lobi')),
+  text_en TEXT NOT NULL,
+  text_ko TEXT NOT NULL,
+  emotion TEXT NOT NULL DEFAULT 'neutral',
+  source TEXT NOT NULL CHECK (source IN ('ai','fixed')),
+  created_ms INTEGER NOT NULL,
+  PRIMARY KEY (round_id, slot, seq)
+);
 """.replace("{llm_usage}", _LLM_USAGE).replace("{inflows}", _INFLOWS).replace("{inflow_indexes}", ";\n".join(_INFLOW_INDEXES) + ";")
 
 # Columns added after a table first shipped, for databases created before them.
@@ -447,13 +462,15 @@ _ADDED_COLUMNS = (
     ("strategy_runs", "fingerprint", "TEXT"),  # of the manifest the run started under (manifest.py); NULL on a run from before it
     ("users", "record_public_ms", "INTEGER"),  # when the owner let anyone read this wallet's record (public_record.py); NULL is private
     ("intents", "receipt_hash", "TEXT"),  # the receipt of the decision that asked for this entry; its orders carry it (receipts.order_cid)
+    ("rounds", "call_source", "TEXT"),  # 'ai' when the model made Mio's call, 'rule' when the last hour's move did
+    ("rounds", "confidence", "INTEGER"),  # Mio's own 1-5 on an 'ai' call
 )
 
 
 def _widen_llm_lanes(conn: sqlite3.Connection) -> None:
     """SQLite cannot change a CHECK, so a table from before these lanes is rebuilt with its rows."""
     table = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='llm_usage'").fetchone()
-    if "'studio'" in table["sql"]:
+    if "'rounds'" in table["sql"]:
         return
     conn.execute("BEGIN IMMEDIATE")
     try:

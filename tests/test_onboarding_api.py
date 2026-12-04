@@ -524,6 +524,7 @@ async def test_the_config_carries_the_plan_from_settings(b):
         "daily_loss": str(risk.daily_loss),
         "max_drawdown": str(risk.max_drawdown),
         "max_leverage": str(risk.max_leverage),
+        "cooldown_windows": risk.cooldown_windows,
     }
 
 

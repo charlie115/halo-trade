@@ -212,6 +212,12 @@ class TxMachine:
     def chain(self) -> ChainBackend:
         return self.ctx.chain
 
+    def queue(self) -> dict[str, int | bool]:
+        """The signer as it stands, for the operations screen: held or free, how many flows wait for
+        it, and how many of those are new entries (one past MAX_WAITING_ENTRIES is refused SIGNER_BUSY)."""
+        return {"held": self._slot.locked(), "waiting": self._slot.waiting(), "entries_waiting": self._entries_waiting,
+                "max_waiting_entries": MAX_WAITING_ENTRIES}
+
     # ------------------------------------------------------------------ queries
     def get(self, tx_id: int) -> TxRow:
         row = self.ctx.db.execute("SELECT * FROM txs WHERE id=?", (tx_id,)).fetchone()

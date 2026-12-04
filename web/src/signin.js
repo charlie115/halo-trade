@@ -4,7 +4,8 @@
 // it, in this tab, so going back there finds it.
 import { api, getConfig } from "./api.js";
 import { assertChallengeMatches, identityFor, verifyServerConfig } from "./guard.js";
-import { connectWallet, personalSign, providerFor, selectWallet, walletAppName } from "./wallet.js";
+import { connectWallet, personalSign, providerFor, selectWallet, useWalletPolicy, walletAppName } from "./wallet.js";
+import { mountWalletWait } from "./wallet-wait.js";
 import { chooseWallet } from "./wallet-picker.js";
 
 export const SESSION_KEY = "halo-trade-session";
@@ -29,9 +30,12 @@ export function forgetSession() {
 }
 
 export async function signInHere(path, { resumedTrial = false } = {}) {
-  verifyServerConfig(await getConfig());
+  const config = await getConfig();
+  verifyServerConfig(config);
+  useWalletPolicy(config);
+  mountWalletWait();
   const hint = new URLSearchParams(location.search).get("wallet");
-  const candidates = ["metamask", "trust", "bitget"].filter((id) => !hint || id === hint);
+  const candidates = ["bitget"].filter((id) => !hint || id === hint);
   const available = resumedTrial ? candidates.filter((id) => providerFor(id)) : [];
   if (available.length === 1) selectWallet(available[0], providerFor(available[0]));
   else if (!await chooseWallet(path)) return null;

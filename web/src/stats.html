@@ -13,7 +13,7 @@
 <header class="top">
   <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>Halo<b>Trade</b></span></a>
   <p class="net" id="network-note" hidden></p>
-  <nav><a href="/">Start</a><button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button></nav>
+  <nav><a class="nav-wide" href="/demo">Example</a><a class="nav-wide" href="/strategies">Strategies</a><a href="/">Start</a><button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button></nav>
 </header>
 <main class="page">
   <section class="intro stats-intro">
@@ -22,6 +22,17 @@
     <p class="stats-asof" id="stats-asof">Loading figures.</p>
   </section>
   <p class="error" role="alert" id="stats-error" hidden></p>
+  <!-- The hourly round first, while it runs: Mio against Lobi, and who is playing this hour. -->
+  <section class="stats-group" id="stats-rounds" aria-labelledby="rounds-stats-title" hidden>
+    <h2 class="stats-group-title" id="rounds-stats-title">Mio vs Lobi</h2>
+    <dl class="tiles">
+      <div><dt>Mio's wins</dt><dd id="s-mio">–</dd></div>
+      <div><dt>Lobi's wins</dt><dd id="s-lobi">–</dd></div>
+      <div><dt>Rounds played</dt><dd id="s-rounds">–</dd></div>
+      <div><dt>Picks this hour</dt><dd id="s-picks">–</dd></div>
+    </dl>
+    <p class="step-note small" id="stats-streak" hidden></p>
+  </section>
   <!-- A dash until the first read: never a zero that is not one. -->
   <section class="stats-group" aria-labelledby="money-title">
     <h2 class="stats-group-title" id="money-title">Money</h2>

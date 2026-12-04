@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HaloTrade: your AI trader, every move explained</title>
-<meta name="description" content="Pick a strategy and an AI trader runs it on Injective, explaining every decision. Your funds stay in your account.">
+<meta name="description" content="Clawbie trades BTC for you on Injective and tells you why, out loud. Your funds stay in your account.">
 <meta name="theme-color" content="#0c0c0b">
 <link rel="icon" href="{{FAVICON}}">
 <script src="{{THEME_JS}}"></script>
@@ -14,16 +14,17 @@
 <header class="top">
   <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span>Halo<b>Trade</b></span></a>
   <p class="net" id="network-note" hidden></p>
-  <nav><a class="nav-wide" href="/strategies">Strategies</a><span class="wallet-chip" id="wallet-chip" hidden></span><button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button></nav>
+  <nav><a class="nav-wide" href="/demo">Example</a><a class="nav-wide" href="/strategies">Strategies</a><span class="wallet-chip" id="wallet-chip" hidden></span><button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to light theme"></button></nav>
 </header>
 <p class="demo-banner" id="demo-banner" hidden><span class="demo-long" id="demo-banner-text">Example account. Every number and headline is made up; no trade is real.</span><span class="demo-short" id="demo-banner-short">Example account. Every number is made up.</span> <a href="/">Start your own</a></p>
 <main class="layout" id="layout">
   <section class="intro">
     <h1>Your AI trader.<br>Every move explained.</h1>
-    <p class="lede">Pick a strategy. Give it your own twist.</p>
+    <p class="lede">Clawbie trades BTC for you on Injective and tells you why, out loud.</p>
+    <!-- One way in, and one way to look first: the example, where Clawbie plays its tour. -->
     <div class="visit-actions">
-      <a class="explore-strategies" href="/strategies">Explore strategies</a>
-      <a class="meet-clawbie" href="/demo?chat=claw"><span class="explore-face" aria-hidden="true"><img id="explore-portrait" alt="" hidden></span>Chat with Clawbie</a>
+      <button type="button" class="hero-start" id="hero-start">Start with Bitget Wallet</button>
+      <a class="meet-clawbie" href="/demo?chat=claw"><span class="explore-face" aria-hidden="true"><img id="explore-portrait" alt="" hidden></span>Try it without a wallet</a>
     </div>
     <figure class="sample" aria-label="An example of how a decision appears">
       <!-- Real hourly BTC candles (31 Oct to 1 Nov 2026); the trade on them is an example. -->
@@ -66,15 +67,11 @@
         <g class="sample-down is-later"><line x1="393.5" y1="17.4" x2="393.5" y2="37.5"/><rect x="389.9" y="17.4" width="7.2" height="4.5"/></g>
         <circle class="sample-entry" cx="290.3" cy="64.8" r="3.5"/>
       </svg>
-      <dl class="sample-levels">
-        <div><dt>Entry</dt><dd>77,522.60</dd></div>
-        <div><dt><button type="button" class="term" popovertarget="def-stop">Stop-loss</button></dt><dd>77,245.00</dd></div>
-        <div><dt><button type="button" class="term" popovertarget="def-take">Take-profit</button></dt><dd>78,077.00</dd></div>
-      </dl>
       <!-- The seal: this decision's fingerprint, drawn as seal.js draws every one. -->
-      <p class="sample-sealed"><svg class="seal seal-md is-locked" viewBox="-50 -50 100 100" aria-hidden="true" focusable="false"><path class="seal-ticks" d="M0.00 -25.50L0.00 -43.87M4.97 -25.01L7.57 -38.04M9.76 -23.56L14.05 -33.92M14.17 -21.20L20.01 -29.95M18.03 -18.03L30.71 -30.71M21.20 -14.17L27.45 -18.34M23.56 -9.76L38.09 -15.78M25.01 -4.97L30.16 -6.00M25.50 0.00L43.05 0.00M25.01 4.97L36.44 7.25M23.56 9.76L30.73 12.73M21.20 14.17L24.68 16.49M18.03 18.03L27.78 27.78M14.17 21.20L16.81 25.15M9.76 23.56L12.80 30.91M4.97 25.01L7.30 36.69M0.00 25.50L0.00 38.10M-4.97 25.01L-7.97 40.07M-9.76 23.56L-14.75 35.60M-14.17 21.20L-23.29 34.86M-18.03 18.03L-27.34 27.34M-21.20 14.17L-26.15 17.47M-23.56 9.76L-40.30 16.69M-25.01 4.97L-32.38 6.44M-25.50 0.00L-39.85 0.00M-25.01 -4.97L-42.23 -8.40M-23.56 -9.76L-29.23 -12.11M-21.20 -14.17L-24.74 -16.53M-18.03 -18.03L-25.83 -25.83M-14.17 -21.20L-16.53 -24.74M-9.76 -23.56L-15.56 -37.57M-4.97 -25.01L-7.31 -36.75"/><circle class="seal-ring" r="23" pathLength="100" transform="rotate(-90)"/></svg><span>Its reasons were locked on Injective before the order. Not even we can change them.</span></p>
+      <p class="sample-sealed"><svg class="seal seal-md is-locked" viewBox="-50 -50 100 100" aria-hidden="true" focusable="false"><path class="seal-ticks" d="M0.00 -25.50L0.00 -43.87M4.97 -25.01L7.57 -38.04M9.76 -23.56L14.05 -33.92M14.17 -21.20L20.01 -29.95M18.03 -18.03L30.71 -30.71M21.20 -14.17L27.45 -18.34M23.56 -9.76L38.09 -15.78M25.01 -4.97L30.16 -6.00M25.50 0.00L43.05 0.00M25.01 4.97L36.44 7.25M23.56 9.76L30.73 12.73M21.20 14.17L24.68 16.49M18.03 18.03L27.78 27.78M14.17 21.20L16.81 25.15M9.76 23.56L12.80 30.91M4.97 25.01L7.30 36.69M0.00 25.50L0.00 38.10M-4.97 25.01L-7.97 40.07M-9.76 23.56L-14.75 35.60M-14.17 21.20L-23.29 34.86M-18.03 18.03L-27.34 27.34M-21.20 14.17L-26.15 17.47M-23.56 9.76L-40.30 16.69M-25.01 4.97L-32.38 6.44M-25.50 0.00L-39.85 0.00M-25.01 -4.97L-42.23 -8.40M-23.56 -9.76L-29.23 -12.11M-21.20 -14.17L-24.74 -16.53M-18.03 -18.03L-25.83 -25.83M-14.17 -21.20L-16.53 -24.74M-9.76 -23.56L-15.56 -37.57M-4.97 -25.01L-7.31 -36.75"/><circle class="seal-ring" r="23" pathLength="100" transform="rotate(-90)"/></svg><span>Reasons locked on Injective</span></p>
     </figure>
     <p class="trust">Your funds stay in your account. Only you can withdraw.</p>
+    <!-- Once a wallet is connected the hero's buttons step aside: the example stays a link away. -->
     <p class="example"><a href="/demo">See an example account</a></p>
   </section>
 
@@ -96,20 +93,35 @@
 
   <div class="flow">
 
-    <!-- The hourly round (rounds.js): two characters on opposite sides, a pick between :00 and :10. -->
+    <!-- Battle Mio (rounds.js): every hour Mio calls long or short; each viewer rides with her or fades her, :00 to :10. -->
     <section class="pane rounds" id="rounds" hidden aria-labelledby="rounds-title">
-      <div class="pane-head"><h3 id="rounds-title">Hourly round</h3><p class="rounds-phase" id="rounds-phase" role="timer"></p></div>
+      <div class="pane-head"><h3 id="rounds-title">Battle Mio</h3><p class="rounds-phase" id="rounds-phase" role="timer"></p></div>
+      <div class="rounds-tools">
+        <button type="button" class="inline" id="rounds-lang"></button>
+        <button type="button" class="inline" id="rounds-listen" aria-pressed="false" hidden>Listen</button>
+      </div>
       <div class="rounds-duel">
         <figure class="rounds-side" id="rounds-mio">
           <img alt="" width="56" height="56" hidden>
-          <figcaption><b>Mio</b> <span class="rounds-call" data-call></span><span class="rounds-line" data-line></span></figcaption>
+          <figcaption><span class="rounds-who"><b>Mio</b> <span class="rounds-call" data-call></span><span class="rounds-conf" data-conf hidden></span></span><span class="rounds-line" data-line></span></figcaption>
         </figure>
         <span class="rounds-vs" aria-hidden="true">vs</span>
-        <figure class="rounds-side" id="rounds-lobi">
-          <img alt="" width="56" height="56" hidden>
-          <figcaption><b>Lobi</b> <span class="rounds-call" data-call></span><span class="rounds-line" data-line></span></figcaption>
-        </figure>
+        <div class="rounds-you" id="rounds-you">
+          <b>You</b>
+          <span class="rounds-you-pick" id="rounds-you-pick"></span>
+          <span class="rounds-you-line" id="rounds-you-line"></span>
+        </div>
       </div>
+      <div class="rounds-score" id="rounds-score" hidden>
+        <div class="rounds-bar" aria-hidden="true"><span class="rounds-bar-mio" id="rounds-bar-mio"></span></div>
+        <p class="rounds-score-text" id="rounds-score-text"></p>
+      </div>
+      <div class="rounds-crowd" id="rounds-crowd" hidden>
+        <div class="rounds-split" aria-hidden="true"><span class="rounds-split-ride" id="rounds-split-ride"></span></div>
+        <p class="rounds-crowd-text" id="rounds-crowd-text"></p>
+      </div>
+      <ol class="rounds-feed" id="rounds-feed" aria-label="Mio and Lobi, the commentator, during the round" aria-live="polite"></ol>
+      <p class="rounds-result" id="rounds-result" role="status" hidden></p>
       <p class="step-note small rounds-count" id="rounds-count"></p>
       <div class="actions rounds-actions">
         <button type="button" class="primary rounds-pick" id="rounds-long" data-side="long" hidden>LONG</button>
@@ -120,6 +132,7 @@
       <p class="error" role="alert" id="rounds-error" hidden></p>
       <div class="rounds-mine" id="rounds-mine" hidden>
         <p class="rounds-now" id="rounds-now" role="status"></p>
+        <p class="rounds-record" id="rounds-record"></p>
         <ol class="rounds-history" id="rounds-history" aria-label="Your recent rounds"></ol>
         <p class="step-note small" id="rounds-totals"></p>
         <button type="button" class="inline" id="rounds-leave" hidden>Leave the rounds</button>
@@ -127,6 +140,10 @@
       <details class="rounds-past">
         <summary><span id="rounds-tally"></span></summary>
         <ol class="rounds-recent" id="rounds-recent" aria-label="Recent rounds"></ol>
+        <div class="rounds-boards" id="rounds-boards" hidden>
+          <div><h4>Mio hunters</h4><p class="rounds-board-note">Faded Mio and won</p><ol id="rounds-board-hunters"></ol></div>
+          <div><h4>Mio's crew</h4><p class="rounds-board-note">Rode with Mio and won</p><ol id="rounds-board-crew"></ol></div>
+        </div>
       </details>
     </section>
 
@@ -202,10 +219,9 @@
           <p class="agent-status" id="agent-status" role="status" tabindex="-1"></p>
           <div class="dash-controls">
             <div class="actions" id="agent-actions">
-              <button type="button" id="stop-btn" hidden>Stop agent</button>
+              <button type="button" id="stop-btn" title="Stopping does not close a position." hidden>Stop agent</button>
               <button type="button" id="start-again-btn" hidden>Start again</button>
             </div>
-            <p class="step-note small" id="stop-note" hidden>Stopping does not close a position.</p>
           </div>
         </div>
         <div class="signin-again" id="agent-signin" hidden>
@@ -228,26 +244,6 @@
           <div class="sk-tiles"><span class="sk sk-tile"></span><span class="sk sk-tile"></span><span class="sk sk-tile"></span><span class="sk sk-tile"></span></div>
         </div>
         <button type="button" id="waiting-more" class="inline" aria-controls="dash-numbers now ask" aria-expanded="false">Account &amp; decisions</button>
-        <div class="dash-numbers" id="dash-numbers">
-          <div class="result" id="result" hidden>
-            <div class="result-figures">
-              <p class="result-number" id="result-number"></p>
-              <p class="result-note" id="result-since"></p>
-              <p class="result-note" id="result-note"></p>
-              <p class="result-note" id="result-hold" hidden></p>
-            </div>
-            <div class="result-curve">
-              <div id="equity-chart"></div>
-              <p class="result-note" id="equity-caption" hidden></p>
-            </div>
-          </div>
-          <dl class="kpis" id="agent-facts" hidden>
-            <div class="kpi-limit"><dt><button type="button" class="term" popovertarget="def-limit">Today&#39;s loss limit</button></dt><dd id="agent-limit"></dd><div id="limit-meter"></div><p class="limit-left" id="limit-left" hidden></p></div>
-            <div><dt>Account value</dt><dd id="agent-equity"></dd></div>
-            <div><dt><button type="button" class="term" popovertarget="def-winrate">Win rate</button></dt><dd id="agent-winrate"></dd></div>
-            <div><dt>Strategy</dt><dd id="agent-preset"></dd></div>
-          </dl>
-        </div>
         <div class="ask pane" id="ask" hidden>
           <form class="ask-form" id="ask-form">
             <label class="visually-hidden" for="ask-input">Ask your agent</label>
@@ -295,6 +291,27 @@
           <p class="step-note small empty" id="now-decision-empty" hidden>No decisions yet. The first check shows here.</p>
           <div class="now-decision" id="now-decision-body"></div>
         </section>
+      </div>
+      <!-- The result comes after what the agent holds and its latest decision: Clawbie first, then the score. -->
+      <div class="dash-numbers" id="dash-numbers">
+        <div class="result" id="result" hidden>
+          <div class="result-figures">
+            <p class="result-number" id="result-number"></p>
+            <p class="result-note" id="result-since"></p>
+            <p class="result-note" id="result-note"></p>
+            <p class="result-note" id="result-hold" hidden></p>
+          </div>
+          <div class="result-curve">
+            <div id="equity-chart"></div>
+            <p class="result-note" id="equity-caption" hidden></p>
+          </div>
+        </div>
+        <dl class="kpis" id="agent-facts" hidden>
+          <div><dt>Account value</dt><dd id="agent-equity"></dd></div>
+          <div><dt><button type="button" class="term" popovertarget="def-winrate">Win rate</button></dt><dd id="agent-winrate"></dd></div>
+          <div><dt>Strategy</dt><dd id="agent-preset"></dd></div>
+          <div class="kpi-limit"><dt><button type="button" class="term" popovertarget="def-limit">Today&#39;s loss limit</button></dt><dd id="agent-limit"></dd><div id="limit-meter"></div><p class="limit-left" id="limit-left" hidden></p></div>
+        </dl>
       </div>
       </div>
 
@@ -379,7 +396,7 @@
           </section>
 
           <section class="pane feed" id="agent-decisions" hidden aria-labelledby="decisions-title">
-            <details class="tech" id="chart-history">
+            <details class="tech" id="chart-history" open>
               <summary id="decisions-title">Decision history</summary>
             <details class="tech flow-fold" id="dash-flow" hidden>
               <summary>How each check works</summary>
@@ -398,15 +415,14 @@
       <div class="view" id="view-trades" data-view="trades" hidden>
         <section class="pane" id="agent-trades" hidden aria-labelledby="trades-title">
           <div class="pane-head"><h3 id="trades-title">Trades</h3><span class="pane-note" id="trades-count"></span></div>
-          <details class="tech" id="trade-totals" hidden>
-            <summary>Trading totals</summary>
+          <div class="trade-totals" id="trade-totals" hidden>
             <dl class="trade-stats" id="trades-stats" hidden>
             <div><dt>Closed trades</dt><dd id="trades-total"></dd></div>
             <div><dt><button type="button" class="term" popovertarget="def-winrate">Win rate</button></dt><dd id="trades-winrate"></dd></div>
             <div><dt>Net result</dt><dd id="trades-net"></dd></div>
             <div><dt>Average hold</dt><dd id="trades-hold"></dd></div>
           </dl>
-          </details>
+          </div>
           <p class="step-note small empty" id="trades-empty" hidden>No trades yet. Each one shows here once it closes.</p>
           <ol class="trades" id="trades-list"></ol>
         </section>
@@ -426,15 +442,14 @@
             <p class="market-summary" id="market-summary" hidden></p>
             <ol class="market-news" id="market-news" hidden></ol>
             <div class="market-flash" id="market-flash-block" hidden>
-              <h4 class="market-flash-title">Breaking news</h4>
-              <p class="market-flash-note">For reading only. The agent does not see these.</p>
+              <h4 class="market-flash-title">Headlines (not used by Clawbie)</h4>
               <ol class="market-news" id="market-flash"></ol>
             </div>
           </section>
 
           <section class="pane memory" id="memory" hidden aria-labelledby="memory-title">
             <div class="pane-head"><h3 id="memory-title">What it has learned</h3><span class="pane-note" id="memory-count"></span></div>
-            <p class="step-note small empty" id="memory-empty">Lessons appear after the first closed trade.</p>
+            <p class="step-note small empty" id="memory-empty">I'll write down what I learn after my first trade.</p>
             <p class="memory-sub" id="memory-lessons-title" hidden>Lessons from past trades</p>
             <ol class="lessons" id="memory-lessons" hidden></ol>
             <p class="memory-sub" id="memory-playbook-title" hidden>How each kind of trade has gone</p>
@@ -481,7 +496,7 @@
         <button type="button" id="record-share-on">Make it public</button>
         <button type="button" id="record-share-off" hidden>Make it private</button>
       </div>
-      <p class="manage-desc">A page anyone can open: every trade, the agent&#39;s reason for it, and its settings. The reader&#39;s own browser checks it all against Injective. It always shows everything, from the first decision.</p>
+      <p class="manage-desc">Share a public page of every trade and its reason.</p>
       <p class="error" role="alert" data-error hidden></p>
     </section>
 
@@ -495,7 +510,7 @@
           <div class="step-main">
             <div class="step-head"><h2>Connect your wallet</h2><p class="step-status" data-status></p><button type="button" class="step-toggle" data-toggle hidden>Show details</button></div>
             <div class="step-body">
-              <p class="step-note">Signing is free and only proves the wallet is yours. Sign only on <span data-bind="host">this site</span>.</p>
+              <p class="step-note">Signing in is free. Setup takes four quick signatures.</p>
               <p class="error" role="alert" data-error hidden></p>
               <div class="actions">
                 <button type="button" id="connect-btn" class="primary" aria-haspopup="dialog">Connect wallet</button>
@@ -504,9 +519,9 @@
               <dl class="kv" id="connect-info" hidden>
                 <dt>Wallet</dt><dd data-bind="eth"></dd>
                 <dt>Injective address</dt><dd data-bind="inj"></dd>
-                <dt>Trading account</dt><dd data-bind="sub"></dd>
+                <dt>Agent's account</dt><dd data-bind="sub"></dd>
               </dl>
-              <p class="step-note small" id="invite-note" hidden>Invite only. Only wallets we invited can join.</p>
+              <p class="step-note small" id="invite-note" hidden>Invite only. Not invited? <a href="/demo?chat=claw">Try the example</a>.</p>
             </div>
           </div>
         </li>
@@ -516,11 +531,9 @@
           <div class="step-main">
             <div class="step-head"><h2><span class="deposit-title">Deposit USDC</span><span class="faucet-title">Fund your test wallet</span></h2><p class="step-status" data-status></p><button type="button" class="step-toggle" data-toggle hidden>Add more</button></div>
             <div class="step-body">
-              <dl class="kv">
-                <dt>In your wallet</dt><dd id="wallet-usdc">Not checked yet</dd>
-                <dt>In your trading account</dt><dd id="sub-usdc">Not checked yet</dd>
-                <dt>Deposit limit</dt><dd><span data-bind="min-deposit">50</span> to <span data-bind="max-deposit">200</span> USDC</dd>
-              </dl>
+              <!-- Two money words only: your wallet, and your agent's account. -->
+              <p class="deposit-line">You have <b id="wallet-usdc">…</b> in your wallet. Move <span data-bind="min-deposit">50</span> to <span data-bind="max-deposit">200</span> USDC into your agent's account.</p>
+              <p class="step-note small" id="deposit-held" hidden>Your agent's account holds <span id="sub-usdc">0 USDC</span>.</p>
               <label class="field" for="amount-input"><span>Amount</span>
                 <input id="amount-input" type="text" inputmode="decimal" autocomplete="off" placeholder="50">
               </label>
@@ -535,7 +548,6 @@
                 <output id="funds-feedback" aria-live="polite"></output>
               </details>
               <details class="bring" id="bring" hidden></details>
-              <p class="step-note small">Trading can lose some or all of this deposit.</p>
               <p class="error" role="alert" data-error hidden></p>
               <p class="step-note small" data-note hidden></p>
               <div class="actions">
@@ -556,11 +568,11 @@
                 <p class="perm-line perm-time"><span id="grant-length">Lasts 30 days. You can revoke it any time.</span></p>
               </div>
               <details class="tech">
-                <summary>What you will sign</summary>
+                <summary>Technical details</summary>
                 <dl class="kv">
                   <dt>Market</dt><dd data-bind="ticker">BTC/USDC PERP</dd>
                   <dt>Market ID</dt><dd id="market-id"></dd>
-                  <dt>Trading account</dt><dd data-bind="sub">Connect your wallet first</dd>
+                  <dt>Agent's account</dt><dd data-bind="sub">Connect your wallet first</dd>
                   <dt>Grantee (our server)</dt><dd data-bind="grantee"></dd>
                   <dt>Expires</dt><dd id="grant-expiry"></dd>
                 </dl>
@@ -584,38 +596,43 @@
               <fieldset class="presets" id="presets">
                 <legend class="visually-hidden">Strategy</legend>
               </fieldset>
-              <p class="step-note small"><a href="/strategies">Browse strategies people made</a></p>
-              <details class="tune" id="tune" hidden>
-                <summary><span class="tune-title">Adjust settings</span><span class="tune-mark" id="tune-mark" hidden>Edited</span></summary>
-                <div class="tune-fields" id="tune-fields"></div>
-                <button type="button" class="inline" id="tune-reset" hidden>Reset to default</button>
-              </details>
-              <div class="publish" id="setup-publish" hidden></div>
-              <dl class="facts" id="plan" aria-label="What will happen">
-                                <dt>How often it checks</dt><dd id="plan-checks"></dd>
-                <dt>Stop-loss distance</dt><dd id="plan-stop"></dd>
-                <dt>Max loss per trade</dt><dd id="plan-loss"></dd>
-                <dt>Daily loss limit</dt><dd id="plan-limit"></dd>
-                              </dl>
-              <details class="tech flow-fold" id="setup-flow">
-                <summary>How each check works</summary>
-                <p class="flow-note">Each step says who keeps it. Injective checks what you sign, our server runs code the AI cannot change, and the AI only picks among what the rules allow.</p>
-                <ol class="flow-list" id="setup-flow-list"></ol>
-              </details>
-              <div class="plan-backtest" id="setup-backtest"></div>
+              <!-- Start sits right under the presets; everything else is optional, in one fold below it. -->
+              <p class="step-note small start-note" id="start-caution">It may open a trade right away.</p>
               <p class="step-note" id="agent-unavailable" hidden>The agent is not available on this server yet.</p>
-              <p class="step-note caution" id="start-caution">Once started, the agent can open a trade right away.</p>
               <p class="market-note" id="setup-market-note" role="status" hidden></p>
               <p class="error" role="alert" data-error hidden></p>
               <button type="button" id="start-withdraw" hidden></button>
               <div class="actions">
                 <button type="button" id="start-btn" class="primary" disabled>Start agent</button>
               </div>
+              <details class="tech customize" id="customize">
+                <summary>Customize or test first</summary>
+                <details class="tune" id="tune" hidden>
+                  <summary><span class="tune-title">Adjust settings</span><span class="tune-mark" id="tune-mark" hidden>Edited</span></summary>
+                  <div class="tune-fields" id="tune-fields"></div>
+                  <button type="button" class="inline" id="tune-reset" hidden>Reset to default</button>
+                </details>
+                <div class="publish" id="setup-publish" hidden></div>
+                <dl class="facts" id="plan" aria-label="What will happen">
+                  <dt>How often it checks</dt><dd id="plan-checks"></dd>
+                  <dt>Stop-loss distance</dt><dd id="plan-stop"></dd>
+                  <dt>Max loss per trade</dt><dd id="plan-loss"></dd>
+                  <dt>Daily loss limit</dt><dd id="plan-limit"></dd>
+                </dl>
+                <details class="tech flow-fold" id="setup-flow">
+                  <summary>How each check works</summary>
+                  <p class="flow-note">Each step says who keeps it. Injective checks what you sign, our server runs code the AI cannot change, and the AI only picks among what the rules allow.</p>
+                  <ol class="flow-list" id="setup-flow-list"></ol>
+                </details>
+                <div class="plan-backtest" id="setup-backtest"></div>
+              </details>
             </div>
           </div>
         </li>
       </ol>
       <button type="button" class="inline" id="setup-details" aria-expanded="false" aria-controls="steps funds guards apply-card">Wallet &amp; setup details</button>
+      <!-- A phone's guided setup hides the pitch: the example stays a link away from it. -->
+      <p class="guided-example"><a href="/demo">See an example account</a></p>
     </section>
 
     <section class="manage" id="funds" hidden aria-labelledby="funds-title">
@@ -626,6 +643,7 @@
       </div>
       <div class="funds-form" id="withdraw-form" hidden>
         <p class="step-note caution" id="withdraw-warning" hidden>A trade is open. The money it uses can be withdrawn once it closes.</p>
+        <p class="step-note small" id="withdraw-running" hidden>The agent keeps trading with what stays. To take everything out, stop it first.</p>
         <div class="field">
           <label for="withdraw-amount">Amount</label>
           <div class="field-suffix">
@@ -640,15 +658,13 @@
           <button type="button" id="withdraw-cancel">Cancel</button>
         </div>
       </div>
-      <div class="withdraw-done" id="withdraw-done" role="status" hidden>
-        <p class="withdraw-done-title" id="withdraw-note"></p>
-        <p class="withdraw-done-text" id="withdraw-done-text"></p>
-      </div>
+      <div class="withdraw-done" id="withdraw-done" role="status" hidden></div>
     </section>
 
-    <!-- What protects the money, split by who keeps each promise: Injective itself, or our server. -->
-    <section class="manage guards" id="guards" hidden aria-labelledby="guards-title">
-      <div class="manage-head"><h2 id="guards-title">What protects your money</h2></div>
+    <!-- What protects the money, split by who keeps each promise: Injective itself, or our server.
+         Folded, on the Account page only, once the agent has started. -->
+    <details class="manage guards" id="guards" hidden>
+      <summary class="manage-head"><h2 id="guards-title">What protects your money</h2></summary>
       <div class="guards-cols">
         <div class="guards-col">
           <h3 class="guards-sub">Kept by Injective</h3>
@@ -661,7 +677,7 @@
           <ul class="guards-list" id="guards-server"></ul>
         </div>
       </div>
-    </section>
+    </details>
 
     <section class="manage" id="manage" hidden aria-labelledby="manage-title">
       <div class="manage-head">
@@ -748,12 +764,11 @@
   <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-label="Conversation" tabindex="0"></div>
   <div class="chat-chips" id="chat-chips">
     <button type="button" class="ask-chip agent-tour" id="agent-tour" hidden>Play the tour</button>
-    <button type="button" class="ask-chip" data-ask="Show me the chart">Show me the chart</button>
-    <button type="button" class="ask-chip" id="agent-abilities">What can you do?</button>
+    <!-- Three starters: one for what the agent is doing now, how it is going, and what it can do. -->
+    <button type="button" class="ask-chip" data-ask="What are you waiting for?" data-when="flat">What are you waiting for?</button>
+    <button type="button" class="ask-chip" data-ask="Why did you take this trade?" data-when="holding" hidden>Why this trade?</button>
     <button type="button" class="ask-chip" data-ask="How is it going so far?">How is it going?</button>
-    <button type="button" class="ask-chip" data-ask="Why did you make the last decision?">Why the last decision?</button>
-    <button type="button" class="ask-chip" data-ask="What are my settings?">What are my settings?</button>
-    <button type="button" class="ask-chip" data-ask="Make my settings safer.">Make it safer</button>
+    <button type="button" class="ask-chip" id="agent-abilities">What can you do?</button>
   </div>
   <form class="chat-form" id="chat-form">
     <label class="visually-hidden" for="chat-input">Message</label>

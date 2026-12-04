@@ -101,11 +101,11 @@ def _limiter(request: Request, name: str, limit: int) -> RateLimiter:
     return limiter
 
 
-def _operator(request: Request) -> str:
-    """The signed-in operator's address, or a 401. Checks the list again: a wallet taken off it is
-    out at its next request, whatever its session says."""
+def session_operator(request: Request, limiter: str = "lab_rate_limiter", per_min: int = LAB_PER_MIN) -> str:
+    """The address behind the request's operator session, or a 401. Checks the list again: a wallet
+    taken off it is out at its next request, whatever its session says. The operations screens
+    (ops_web.py) take the same session, with their own rate."""
     ctx = _ctx(request)
-    _available(ctx)
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     token = token.strip()
     if scheme.lower() != "bearer" or not 16 <= len(token) <= 128:
@@ -115,9 +115,14 @@ def _operator(request: Request) -> str:
     row = ctx.db.execute("SELECT eth_address, expires_ms FROM lab_sessions WHERE session_hash=?", (digest,)).fetchone()
     if row is None or row["expires_ms"] <= now or row["eth_address"] not in operators(ctx.settings):
         raise onboarding._Deny(401, "LAB_SIGN_IN")
-    if not _limiter(request, "lab_rate_limiter", LAB_PER_MIN).allow(digest, now):
-        raise onboarding._Deny(429, "RATE_LIMITED", limit=f"per_min={LAB_PER_MIN}")
+    if not _limiter(request, limiter, per_min).allow(digest, now):
+        raise onboarding._Deny(429, "RATE_LIMITED", limit=f"per_min={per_min}")
     return row["eth_address"]
+
+
+def _operator(request: Request) -> str:
+    _available(_ctx(request))
+    return session_operator(request)
 
 
 class _Strict(BaseModel):
@@ -152,9 +157,14 @@ async def lab_page(request: Request) -> Response:
 @router.post("/lab/api/start")
 @onboarding._denied
 async def lab_start(request: Request, body: StartIn) -> JSONResponse:
-    """The message an operator signs. Refused for any other wallet before a challenge is stored."""
+    _available(_ctx(request))
+    return await sign_in_start(request, body)
+
+
+async def sign_in_start(request: Request, body: StartIn) -> JSONResponse:
+    """The message an operator signs. Refused for any other wallet before a challenge is stored.
+    Shared with the operations screens: one sign-in, one kind of session."""
     ctx = _ctx(request)
-    _available(ctx)
     onboarding._network(ctx)
     now = ctx.clock()
     if not _limiter(request, "lab_start_rate_limiter", START_PER_MIN).allow(onboarding._client_key(request, ctx), now):
@@ -180,8 +190,12 @@ async def lab_start(request: Request, body: StartIn) -> JSONResponse:
 @router.post("/lab/api/login")
 @onboarding._denied
 async def lab_login(request: Request, body: onboarding.ProofIn) -> JSONResponse:
+    _available(_ctx(request))
+    return await sign_in_login(request, body)
+
+
+async def sign_in_login(request: Request, body: onboarding.ProofIn) -> JSONResponse:
     ctx = _ctx(request)
-    _available(ctx)
     onboarding._network(ctx)
     now = ctx.clock()
     eth = body.eth_address
@@ -207,8 +221,12 @@ async def lab_login(request: Request, body: onboarding.ProofIn) -> JSONResponse:
 @router.post("/lab/api/logout")
 @onboarding._denied
 async def lab_logout(request: Request) -> JSONResponse:
-    ctx = _ctx(request)
     _operator(request)
+    return await sign_out(request)
+
+
+async def sign_out(request: Request) -> JSONResponse:
+    ctx = _ctx(request)
     token = request.headers.get("authorization", "").partition(" ")[2].strip()
     async with onboarding._write_tx(ctx) as db:
         db.execute("DELETE FROM lab_sessions WHERE session_hash=?", (onboarding._sha256(token),))

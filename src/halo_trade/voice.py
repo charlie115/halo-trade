@@ -33,12 +33,13 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import Field
 
-from . import plugin
+from . import plugin, rounds
 from .chain.base import ChainUnavailable
 from .context import AppContext
 from .limits import ApiError
 from .onboarding import (
     CHAT_PER_MIN, NO_STORE, ChatIn, SessionIn, _client_key, _ctx, _Deny, _limiter, _require_session, _service, _session_user, _Strict, eth_to_inj,
+    voice_allowed,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,8 @@ DEMO_HEAR_PER_MIN = 6
 DEMO_SPEAK_PER_MIN = 12
 DEMO_SPEAK_MAX_CHARS = 600  # the example's longest scripted answer is well under this
 DEMO_CHARS_PREFIX = "demo:"
+ROUNDS_CHARS_PREFIX = "rounds:"  # the hourly rounds' lines, on their own daily cap
+ROUNDS_SPEAK_PER_MIN = 30  # per client: a round has ten lines, in two languages
 DEMO_HEARS_PREFIX = "demo-hear:"
 TTS_TIMEOUT_S = 20.0
 MAX_TTS_BYTES = 6 * 1024 * 1024
@@ -482,8 +485,19 @@ def parse_speech(body: bytes, cue: Optional[str] = None) -> Speech:
     return Speech(audio, keep_chars, keep_starts, keep_durs)
 
 
+def owner_chars(user_id: int) -> str:
+    """One wallet's own speech count in `voice_usage`, beside the day's total."""
+    return f"user:{user_id}:"
+
+
+def owner_hears(user_id: int) -> str:
+    """One wallet's own spoken questions in `voice_usage`."""
+    return f"user-hear:{user_id}:"
+
+
 class Voice:
-    """One HTTP client for the voice service, a small cache of finished lines and the daily cap."""
+    """One HTTP client for the voice service, a small cache of finished lines and the daily caps: the
+    day's total, and each wallet's own share of it."""
 
     def __init__(self, ctx: AppContext, transport: Optional[httpx.AsyncBaseTransport] = None) -> None:
         self.ctx = ctx
@@ -511,13 +525,20 @@ class Voice:
     def heard_today(self, prefix: str = "hear:") -> int:
         return self.used_today(prefix)
 
-    async def hear(self, audio: bytes, mime: str, lang: str, *, demo: bool = False) -> tuple[Optional[str], Optional[str]]:
+    async def hear(
+        self, audio: bytes, mime: str, lang: str, *, demo: bool = False, owner: Optional[int] = None,
+    ) -> tuple[Optional[str], Optional[str]]:
         """(what was said, None), or (None, why not). Each try counts toward the day's cap: the
-        owners' one, or with `demo` the example account's own."""
+        owners' one, or with `demo` the example account's own; with `owner`, that wallet's own too."""
         prefix, cap = (DEMO_HEARS_PREFIX, self.ctx.settings.demo_voice_daily_hears) if demo else ("hear:", self.ctx.settings.voice_daily_hears)
+        mine = None if demo or owner is None else owner_hears(owner)
+        if mine is not None and self.heard_today(mine) >= self.ctx.settings.voice_user_daily_hears:
+            return None, "VOICE_USER_BUDGET"
         if self.heard_today(prefix) >= cap:
             return None, "VOICE_BUDGET"
         self._spend(1, prefix)
+        if mine is not None:
+            self._spend(1, mine)
         try:
             response = await self._http.post(
                 STT_URL,
@@ -534,10 +555,18 @@ class Voice:
             return None, "VOICE_FAILED"
         return (_one_line(text) if isinstance(text, str) else ""), None
 
-    async def speak(self, text: str, voice: str, lang: str, character: Character, *, demo: bool = False) -> tuple[Optional[Speech], Optional[str]]:
+    async def speak(
+        self, text: str, voice: str, lang: str, character: Character, *, demo: bool = False, budget: Optional[tuple[str, int]] = None,
+        owner: Optional[int] = None,
+    ) -> tuple[Optional[Speech], Optional[str]]:
         """(speech, None), or (None, why not). A cached line costs nothing and is not counted. With
-        `demo` it counts toward the example account's own cap instead of the owners'."""
-        prefix, cap = (DEMO_CHARS_PREFIX, self.ctx.settings.demo_voice_daily_chars) if demo else ("", self.ctx.settings.voice_daily_chars)
+        `demo` it counts toward the example account's own cap instead of the owners'; `budget`
+        names another (prefix, daily cap), as the hourly rounds' lines have. With `owner`, an owner's
+        line also counts toward that wallet's own daily share."""
+        if budget is not None:
+            prefix, cap = budget
+        else:
+            prefix, cap = (DEMO_CHARS_PREFIX, self.ctx.settings.demo_voice_daily_chars) if demo else ("", self.ctx.settings.voice_daily_chars)
         body = character.speech_request(text, lang, self.ctx.settings.voice_model)
         key = hashlib.sha256(json.dumps([voice, body]).encode()).hexdigest()
         cached = self._cache.get(key)
@@ -545,6 +574,9 @@ class Voice:
             self._cache.move_to_end(key)
             return cached, None
         cost = len(body["text"])
+        mine = None if demo or budget is not None or owner is None else owner_chars(owner)
+        if mine is not None and self.used_today(mine) + cost > self.ctx.settings.voice_user_daily_chars:
+            return None, "VOICE_USER_BUDGET"
         if self.used_today(prefix) + cost > cap:
             return None, "VOICE_BUDGET"
         try:
@@ -566,6 +598,8 @@ class Voice:
             logger.warning("voice service failed: %s", type(exc).__name__)
             return None, "VOICE_FAILED"
         self._spend(cost, prefix)
+        if mine is not None:
+            self._spend(cost, mine)
         self._cache[key] = speech
         while len(self._cache) > CACHE_ITEMS:
             self._cache.popitem(last=False)
@@ -597,7 +631,10 @@ def _voice(request: Request) -> Voice:
 
 
 # ---------------------------------------------------------------------- routes
-async def _speak_into(request: Request, answer: dict[str, Any], character: Optional[Character], text: str, lang: str, *, demo: bool = False) -> None:
+async def _speak_into(
+    request: Request, answer: dict[str, Any], character: Optional[Character], text: str, lang: str, *, demo: bool = False,
+    budget: Optional[tuple[str, int]] = None, owner: Optional[int] = None,
+) -> None:
     """Adds `audio` and `alignment` to `answer`, or says in `voice_reason` why there is none."""
     packs = _characters(request)
     voice = _voice(request)
@@ -609,7 +646,7 @@ async def _speak_into(request: Request, answer: dict[str, Any], character: Optio
         answer["voice_reason"] = "NO_VOICE"
     elif text:
         source = packs[character.voice_from] if character.voice_from else character
-        speech, why = await voice.speak(text, speaker, lang, source, demo=demo)
+        speech, why = await voice.speak(text, speaker, lang, source, demo=demo, budget=budget, owner=owner)
         if speech is None:
             answer["voice_reason"] = why
         else:
@@ -628,15 +665,42 @@ class LineIn(_Strict):
     session: Optional[str] = Field(default=None, min_length=16, max_length=128)
 
 
-def _latest_decision(ctx: AppContext, body: LineIn) -> Optional[dict[str, Any]]:
-    if body.eth_address is None or body.session is None:
-        raise _Deny(401, "SESSION_REQUIRED")
+def _session_inj(ctx: AppContext, eth_address: Optional[str], session: Optional[str], *, required: bool = False) -> Optional[str]:
+    """The asking wallet's Injective address when a request came with its session. Where the route needs
+    it a missing or wrong session is refused; elsewhere the request is answered as to anyone."""
+    if eth_address is None or session is None:
+        if required:
+            raise _Deny(401, "SESSION_REQUIRED")
+        return None
     try:
-        checked = SessionIn(eth_address=body.eth_address, session=body.session)
+        checked = SessionIn(eth_address=eth_address, session=session)
+        inj = eth_to_inj(checked.eth_address)
+        _require_session(ctx, inj, checked.session, ctx.clock())
     except ValueError:
-        raise _Deny(422, "INVALID_INPUT") from None
-    inj = eth_to_inj(checked.eth_address)
-    _require_session(ctx, inj, checked.session, ctx.clock())
+        if required:
+            raise _Deny(422, "INVALID_INPUT") from None
+        return None
+    except _Deny:
+        if required:
+            raise
+        return None
+    return inj
+
+
+def _signed_in(ctx: AppContext, body: LineIn, *, required: bool) -> Optional[str]:
+    """`_session_inj` for a line: the latest decision needs the session; any other line is said as to
+    anyone, on the day's total only."""
+    return _session_inj(ctx, body.eth_address, body.session, required=required)
+
+
+def _owner_of(ctx: AppContext, inj: Optional[str]) -> Optional[int]:
+    row = None if inj is None else ctx.db.execute("SELECT id FROM users WHERE inj_address=?", (inj,)).fetchone()
+    return None if row is None else int(row["id"])
+
+
+def _latest_decision(ctx: AppContext, inj: Optional[str]) -> Optional[dict[str, Any]]:
+    if inj is None:
+        raise _Deny(401, "SESSION_REQUIRED")
     row = ctx.db.execute(
         "SELECT d.outcome, d.side, d.reason, d.created_ms FROM agent_decisions d JOIN users u ON u.id=d.user_id "
         "WHERE u.inj_address=? ORDER BY d.id DESC LIMIT 1",
@@ -656,10 +720,26 @@ def _market(ctx: AppContext) -> Optional[dict[str, Any]]:
         return None
 
 
+class VoiceConfigIn(_Strict):
+    eth_address: Optional[str] = Field(default=None, max_length=42)
+    session: Optional[str] = Field(default=None, min_length=16, max_length=128)
+
+
+@router.post("/onboard/voice/config")
+async def voice_config_for(request: Request, body: VoiceConfigIn) -> dict[str, Any]:
+    """As the GET, for this wallet: with HALO_VOICE_WALLETS set, only a wallet on it is offered the voice."""
+    ctx = _ctx(request)
+    return _voice_config(request, voice_allowed(ctx, _session_inj(ctx, body.eth_address, body.session)))
+
+
 @router.get("/onboard/voice/config")
 async def voice_config(request: Request) -> dict[str, Any]:
+    return _voice_config(request, voice_allowed(_ctx(request), None))
+
+
+def _voice_config(request: Request, allowed: bool) -> dict[str, Any]:
     packs = _characters(request)
-    speaking = _voice(request).configured
+    speaking = _voice(request).configured and allowed
     live2d = _live2d_dir(request) is not None
     return {
         "ok": True,
@@ -683,11 +763,15 @@ async def _voice_line(request: Request, body: LineIn) -> dict[str, Any]:
         raise _Deny(404, "CHARACTER_NOT_FOUND")
     if not _limiter(request, "voice_line_limiter", ctx.settings.voice_per_min).allow(_client_key(request, ctx), now):
         raise _Deny(429, "RATE_LIMITED", limit=f"per_min={ctx.settings.voice_per_min}")
-    decision = _latest_decision(ctx, body) if body.kind == "decision" else None
+    inj = _signed_in(ctx, body, required=body.kind == "decision")
+    decision = _latest_decision(ctx, inj) if body.kind == "decision" else None
     market = _market(ctx) if body.kind in ("market", "flash", "fed") else None
     line = compose(body.kind, character, body.lang, now_ms=now, pick=body.pick, index=body.index, market=market, decision=decision)
     answer: dict[str, Any] = {"ok": True, "text": line.text, "emotion": line.emotion, "empty": line.empty}
-    await _speak_into(request, answer, character, line.text, body.lang)
+    if voice_allowed(ctx, inj):
+        await _speak_into(request, answer, character, line.text, body.lang, owner=_owner_of(ctx, inj))
+    else:
+        answer.update(audio=None, alignment=None, voice_reason="VOICE_OFF")
     answer["reason"] = answer["voice_reason"]
     return answer
 
@@ -722,10 +806,10 @@ async def _voice_chat(request: Request, body: VoiceChatIn) -> JSONResponse:
             raise _Deny(409, "AGENT_UNAVAILABLE")
         answer = {**await engine.chat(_service(request), user, body.text, bring=getattr(request.app.state, "bridge", None)), "emotion": "neutral"}
     character = _characters(request).get(body.character or "")
-    if body.speak and not answer.get("notice"):
-        await _speak_into(request, answer, character, spoken(str(answer.get("reply") or "")), body.lang)
+    if body.speak and not answer.get("notice") and voice_allowed(ctx, user.inj_address):
+        await _speak_into(request, answer, character, spoken(str(answer.get("reply") or "")), body.lang, owner=user.id)
     else:
-        answer.update(audio=None, alignment=None, voice_reason=None)
+        answer.update(audio=None, alignment=None, voice_reason="VOICE_OFF" if body.speak and not answer.get("notice") else None)
     return JSONResponse({"ok": True, **answer}, headers=NO_STORE)
 
 
@@ -742,9 +826,9 @@ async def voice_hear(request: Request, body: HearIn) -> Any:
 
 
 async def _voice_hear(request: Request, body: HearIn) -> JSONResponse:
-    _session_user(request, body, "voice_hear_limiter", HEAR_PER_MIN)
+    user = _session_user(request, body, "voice_hear_limiter", HEAR_PER_MIN)
     voice = _voice(request)
-    if not voice.configured:
+    if not voice.configured or not voice_allowed(_ctx(request), user.inj_address):
         raise _Deny(409, "VOICE_OFF")
     try:
         audio = base64.b64decode(body.audio_base64, validate=True)
@@ -752,16 +836,17 @@ async def _voice_hear(request: Request, body: HearIn) -> JSONResponse:
         raise _Deny(422, "INVALID_INPUT") from None
     if not audio or len(audio) > MAX_HEARD_BYTES:
         raise _Deny(413, "AUDIO_TOO_LONG", limit=f"bytes={MAX_HEARD_BYTES}")
-    text, why = await voice.hear(audio, body.mime, body.lang)
+    text, why = await voice.hear(audio, body.mime, body.lang, owner=user.id)
     if text is None:
         raise _Deny(503 if why == "VOICE_FAILED" else 429, why or "VOICE_FAILED")
     return JSONResponse({"ok": True, "text": text[:2000]}, headers=NO_STORE)
 
 
 # ---------------------------------------------------------------------- the example account
-def _demo_voice(request: Request) -> Voice:
+def _demo_voice(request: Request, eth_address: Optional[str] = None, session: Optional[str] = None) -> Voice:
+    ctx = _ctx(request)
     voice = _voice(request)
-    if not (_ctx(request).settings.demo_voice and voice.configured):
+    if not (ctx.settings.demo_voice and voice.configured) or not voice_allowed(ctx, _session_inj(ctx, eth_address, session)):
         raise _Deny(409, "VOICE_OFF")
     return voice
 
@@ -775,8 +860,17 @@ def _demo_allow(request: Request, name: str, per_min: int) -> None:
 @router.get("/demo/voice/config", include_in_schema=False)
 async def demo_voice_config(request: Request) -> JSONResponse:
     """Whether the example account may hear a question and speak its answers here. Off unless
-    HALO_DEMO_VOICE=on, and only with the server's voice itself on."""
-    on = _ctx(request).settings.demo_voice and _voice(request).configured
+    HALO_DEMO_VOICE=on, and only with the server's voice itself on; with HALO_VOICE_WALLETS set, only
+    for a wallet on it (the POST, with its session)."""
+    ctx = _ctx(request)
+    on = ctx.settings.demo_voice and _voice(request).configured and voice_allowed(ctx, None)
+    return JSONResponse({"ok": True, "voice": on}, headers=NO_STORE)
+
+
+@router.post("/demo/voice/config", include_in_schema=False)
+async def demo_voice_config_for(request: Request, body: VoiceConfigIn) -> JSONResponse:
+    ctx = _ctx(request)
+    on = ctx.settings.demo_voice and _voice(request).configured and voice_allowed(ctx, _session_inj(ctx, body.eth_address, body.session))
     return JSONResponse({"ok": True, "voice": on}, headers=NO_STORE)
 
 
@@ -784,6 +878,8 @@ class DemoHearIn(_Strict):
     audio_base64: str = Field(min_length=8, max_length=MAX_HEARD_BYTES * 4 // 3 + 8)
     mime: Literal["audio/webm", "audio/ogg", "audio/mp4", "audio/wav"]
     lang: Literal["en", "ko"] = "en"
+    eth_address: Optional[str] = Field(default=None, max_length=42)
+    session: Optional[str] = Field(default=None, min_length=16, max_length=128)
 
 
 @router.post("/demo/voice/hear", include_in_schema=False)
@@ -793,7 +889,7 @@ async def demo_voice_hear(request: Request, body: DemoHearIn) -> Any:
 
 
 async def _demo_voice_hear(request: Request, body: DemoHearIn) -> JSONResponse:
-    voice = _demo_voice(request)
+    voice = _demo_voice(request, body.eth_address, body.session)
     _demo_allow(request, "demo_hear_limiter", DEMO_HEAR_PER_MIN)
     try:
         audio = base64.b64decode(body.audio_base64, validate=True)
@@ -811,6 +907,8 @@ class DemoSpeakIn(_Strict):
     character: str = Field(min_length=2, max_length=24)
     lang: Literal["en", "ko"] = "en"
     text: str = Field(min_length=1, max_length=DEMO_SPEAK_MAX_CHARS)
+    eth_address: Optional[str] = Field(default=None, max_length=42)
+    session: Optional[str] = Field(default=None, min_length=16, max_length=128)
 
 
 @router.post("/demo/voice/speak", include_in_schema=False)
@@ -821,13 +919,50 @@ async def demo_voice_speak(request: Request, body: DemoSpeakIn) -> Any:
 
 
 async def _demo_voice_speak(request: Request, body: DemoSpeakIn) -> JSONResponse:
-    _demo_voice(request)
+    _demo_voice(request, body.eth_address, body.session)
     _demo_allow(request, "demo_speak_limiter", DEMO_SPEAK_PER_MIN)
     character = _characters(request).get(body.character)
     if character is None:
         raise _Deny(404, "CHARACTER_NOT_FOUND")
     answer: dict[str, Any] = {"ok": True}
     await _speak_into(request, answer, character, spoken(body.text), body.lang, demo=True)
+    return JSONResponse(answer, headers=NO_STORE)
+
+
+class RoundLineIn(_Strict):
+    round_id: int = Field(ge=0)
+    slot: Literal["open", "m20", "m30", "m40", "close"]
+    seq: int = Field(ge=0, lt=2)
+    lang: Literal["en", "ko"] = "en"
+    eth_address: Optional[str] = Field(default=None, max_length=42)
+    session: Optional[str] = Field(default=None, min_length=16, max_length=128)
+
+
+@router.post("/rounds/voice", include_in_schema=False)
+async def rounds_voice(request: Request, body: RoundLineIn) -> Any:
+    """One of a round's lines in its character's voice. The text is the server's own, already on the
+    round (`round_lines`): nobody sends words to be spoken. Every viewer of a line shares one recording
+    from the cache, so the cost follows the lines, not the viewers."""
+    return await _code_only(_rounds_voice(request, body))
+
+
+async def _rounds_voice(request: Request, body: RoundLineIn) -> JSONResponse:
+    ctx = _ctx(request)
+    if not ctx.settings.rounds_on:
+        raise _Deny(404, "ROUNDS_OFF")
+    _demo_allow(request, "rounds_speak_limiter", ROUNDS_SPEAK_PER_MIN)
+    line = rounds.line_of(ctx.db, body.round_id, body.slot, body.seq)
+    if line is None:
+        raise _Deny(404, "LINE_NOT_FOUND")
+    character = _characters(request).get(line.speaker)
+    if character is None:
+        raise _Deny(404, "CHARACTER_NOT_FOUND")
+    answer: dict[str, Any] = {"ok": True}
+    if not voice_allowed(ctx, _session_inj(ctx, body.eth_address, body.session)):
+        answer.update(audio=None, alignment=None, voice_reason="VOICE_OFF")
+        return JSONResponse(answer, headers=NO_STORE)
+    budget = (ROUNDS_CHARS_PREFIX, ctx.settings.rounds_voice_daily_chars)
+    await _speak_into(request, answer, character, line.ko if body.lang == "ko" else line.en, body.lang, budget=budget)
     return JSONResponse(answer, headers=NO_STORE)
 
 

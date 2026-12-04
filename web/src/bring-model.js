@@ -40,11 +40,15 @@ export function holdingWords(source) {
   return Number(source.balance) > 0 ? `${trim(source.balance)} available` : "none here";
 }
 
-/** Two decimals at most for reading; the exact figure stays in the quote. */
+/** Two decimals at most for reading (six under one), cut rather than rounded: never more than there
+ * is, so 49.999668 that arrived reads 49.99, not the 50 a deposit minimum would take it for. The exact
+ * figure stays in the quote. */
 export function trim(amount) {
   const number = Number(amount);
   if (!Number.isFinite(number)) return String(amount);
-  return number.toLocaleString("en-US", { maximumFractionDigits: number < 1 ? 6 : 2 });
+  const places = Math.abs(number) < 1 ? 6 : 2;
+  const scale = 10 ** places;
+  return (Math.floor(number * scale + 1e-6) / scale).toLocaleString("en-US", { maximumFractionDigits: places });
 }
 
 /** Why this amount cannot be brought from this source, as a code, or null when it can. The limits
@@ -100,7 +104,8 @@ export function etaWords(seconds) {
  * coin the route also swaps it, and what is kept is counted against what the coin was worth. */
 export function costWords(quote) {
   const kept = Number(quote.worth ?? quote.amount_in) - Number(quote.expected_out);
-  let first = kept > 0.000001 ? `${trim(kept.toFixed(6))} ${quote.symbol} kept by the route` : "Nothing kept by the route";
+  // Two places, as everything else on the page: under a cent is said as that, not as six decimals.
+  let first = kept > 0.000001 ? (kept < 0.01 ? `Less than 0.01 ${quote.symbol} kept by the route` : `About ${cents(kept)} ${quote.symbol} kept by the route`) : "Nothing kept by the route";
   if (quote.coin) first = kept > 0.005 ? `About ${trim(kept.toFixed(2))} dollars kept by the route and the swap` : "Almost nothing kept by the route and the swap";
   const parts = [first];
   if (quote.flat_fee) parts.push(`plus ${quote.flat_fee.amount} ${quote.flat_fee.symbol} from your wallet`);
@@ -110,15 +115,57 @@ export function costWords(quote) {
 /** What arrives. A route that swaps on the way can come out a little under its estimate: then the least it may be is said too. */
 export function receiveWords(quote) {
   const swaps = Number(quote.expected_out) - Number(quote.min_out) > 0.01;
-  return swaps ? `About ${trim(quote.expected_out)} USDC on Injective, at least ${trim(quote.min_out)}` : `${quote.expected_out} USDC on Injective`;
+  if (swaps) return `About ${trim(quote.expected_out)} USDC on Injective, at least ${trim(quote.min_out)}`;
+  // Rounded down, never up: what is shown never says more arrives than does (49.999668 shows 49.99).
+  const shown = centsDown(quote.expected_out);
+  return Number(shown.replace(/,/g, "")) === Number(quote.expected_out) ? `${shown} USDC on Injective` : `About ${shown} USDC on Injective`;
+}
+
+// "50.50": exactly two places, with the thousands marked.
+function cents(amount) {
+  return Number(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// The same, rounded down to the cent: for what arrives.
+function centsDown(amount) {
+  return cents(Math.floor(Number(amount) * 100 + 1e-6) / 100);
+}
+
+/** A whole number of dollars with its thousands marked ("10,000"); anything else as it came. */
+function grouped(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 1000 ? number.toLocaleString("en-US") : String(value);
 }
 
 /** The line under the amount: what one transfer may be, and what this route does to it. */
 export function limitWords(source, fast = false) {
   const least = fast && source.fast ? source.fast.min_usd : source.min_usd;
-  if (source.coin) return `From ${least} to ${source.max_usd} dollars' worth of ${source.symbol} in one transfer. It is swapped to USDC on the way; the cost is shown before you send.`;
+  const most = grouped(source.max_usd);
+  if (source.coin) return `From ${least} to ${most} dollars' worth of ${source.symbol} in one transfer. It is swapped to USDC on the way; the cost is shown before you send.`;
   const after = { debridge: " This route adds a flat fee, shown before you send.", lifi: " It is swapped to USDC on the way; the cost is shown before you send." }[source.provider] || "";
-  return `From ${least} to ${source.max_usd} ${source.symbol} in one transfer.${fast && source.fast ? " The quick way keeps a small share, shown before you send." : after}`;
+  return `From ${least} to ${most} ${source.symbol} in one transfer.${fast && source.fast ? " The quick way keeps a small share, shown before you send." : after}`;
+}
+
+/** When what arrives would still leave the wallet on Injective short of the smallest deposit
+ * (`lackingUsd`, with what is there already counted): by how much, and what to bring instead. Empty when it is enough. */
+export function shortWords(quote, lackingUsd) {
+  const lack = Number(lackingUsd);
+  const least = Number(quote.min_out);
+  if (!(lack > 0) || !(least > 0) || least >= lack - 0.000001) return "";
+  // The figure itself, as in "You receive": cut to cents, 19.999668 would read as 19.99 and hide how close it is.
+  const gap = `About ${quote.coin ? trim(quote.expected_out) : quote.expected_out} USDC arrives, ${trim((lack - least).toFixed(6))} short of the smallest deposit.`;
+  if (quote.coin) return `${gap} Bring a little more.`;
+  // The route keeps about the same share of a bigger amount: scale up by it, with a little room, to the cent.
+  const more = Math.ceil(Number(quote.amount_in) * (lack / least) * 1.002 * 100 - 1e-9) / 100;
+  return `${gap} Bring ${trim(more)} ${quote.symbol} instead.`;
+}
+
+/** A send the wallet signed that the server has not taken yet. The funds are on their way regardless;
+ * what is left is telling the server, and never sending it again. `final`: the server will not take
+ * it (a day late, or its transaction is another transfer's), so nothing is left to do here. */
+export function unreportedWords(chain, final = false) {
+  if (final) return `Your transfer was sent on ${chain}, but the server can no longer follow it here. The funds went where that transaction sent them: open it on ${chain} to see.`;
+  return `Your transfer was sent on ${chain}, but this page could not tell the server to follow it yet. Do not send it again: tell the server once more instead.`;
 }
 
 /** What the wallet will be asked, before it is asked. */
@@ -183,6 +230,8 @@ const ERRORS = {
   AMOUNT_LEAVES_NO_GAS: "That leaves nothing in the wallet for the network fee.",
   SOURCE_UNKNOWN: "That source is not offered here.",
   ROUTE_UNAVAILABLE: "There is no route for that right now. Try another source, or again in a little while.",
+  ROUTE_BUSY: "This route has been asked too often just now. Try again in a few minutes, or bring it from another source.",
+  ROUTE_BUSY_FAST: "The quick way has been asked too often just now. Untick it to send the standard way, or try again in a few minutes.",
   ROUTE_REFUSED: "The route will not serve this wallet. That is its decision, not ours: try another source.",
   BRIDGE_UNAVAILABLE: "The route could not be reached, so nothing was prepared. Try again in a moment.",
   BRIDGE_OFF: "Bringing USDC from another chain is not available here right now.",
@@ -208,9 +257,12 @@ export function errorWords(code, limit = null, source = null) {
   const figure = limit && limit.includes("=") ? limit.split("=")[1] : null;
   const unit = source ? (source.coin ? `dollars' worth of ${source.symbol}` : source.symbol) : "USD";
   if (code === "AMOUNT_BELOW_MIN") return `The least you can bring from ${source ? source.chain : "there"} is ${figure || (source && source.min_usd)} ${unit}.`;
-  if (code === "AMOUNT_OVER") return `The most in one transfer is ${figure || (source && source.max_usd)} ${unit}.`;
+  if (code === "AMOUNT_OVER") return `The most in one transfer is ${grouped(figure || (source && source.max_usd))} ${unit}.`;
   if (code === "AMOUNT_LEAVES_NO_GAS" && source) return `Leave at least ${source.gas_reserve} ${source.symbol} in the wallet for the network fee.`;
   if (code === "NO_GAS" && source) return `This wallet has no ${source.native} on ${source.chain} to pay that chain's network fee.`;
+  if (code === "FEE_SHORT" && source) {
+    return `This route needs about ${figure || "a little"} ${source.native} in your wallet on ${source.chain}: its flat fee and the network fee. Add ${source.native} there, then try again. Nothing was sent.`;
+  }
   return ERRORS[code] || "That did not work. Nothing was sent. Try again.";
 }
 

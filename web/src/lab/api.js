@@ -43,7 +43,8 @@ export function whenSignedOut(callback) {
   onSignedOut = callback;
 }
 
-async function call(path, { method = "GET", body, auth = true, params } = {}) {
+// Also the operations page's (ops/api.js): the same session, other paths.
+export async function call(path, { method = "GET", body, auth = true, params } = {}) {
   const query = params ? `?${new URLSearchParams(params)}` : "";
   const headers = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";

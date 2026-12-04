@@ -111,4 +111,6 @@ export const api = {
   roundsPick: (eth_address, token, round_id, side) => post("/rounds/pick", { eth_address, token, round_id, side }),
   roundsMe: (eth_address, token) => post("/rounds/me", { eth_address, token }),
   roundsLeave: (eth_address, token) => post("/rounds/leave", { eth_address, token }),
+  roundsBoard: () => request("/rounds/board", { cache: "no-store" }),
+  roundsVoice: (round_id, slot, seq, lang, who = null) => post("/rounds/voice", { round_id, slot, seq, lang, ...(who || {}) }),
 };

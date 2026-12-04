@@ -283,11 +283,10 @@ STATE_CHECKS: tuple[Check, ...] = (
 # chose its side from the owner's pick, and its size and stop from the round's rules.
 
 def check_round_status(x: EntryInputs) -> Optional[Rejection]:
-    """A round trades a wallet whose AI agent is off. An agent that is on keeps the wallet."""
-    if x.user_status == "paused":
+    """A round trades a wallet whose AI agent is on or off (2026-12-04): the one position a wallet holds
+    is the round's while it is open, and the agent sits out until the round has closed it."""
+    if x.user_status in ("active", "paused"):
         return None
-    if x.user_status == "active":
-        return Rejection(ErrorCode.AGENT_RUNNING, "user_status=active")
     return Rejection(ErrorCode.UNAUTHORIZED, f"user_status={x.user_status}")
 
 

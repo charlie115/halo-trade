@@ -165,6 +165,16 @@ function holding(agent, korean) {
 
 const ANSWERS = [
   {
+    // The first chip while nothing is open: what has to line up before a trade.
+    match: /waiting for|what are you waiting|뭘 기다|무엇을 기다|기다리는/i,
+    say: ({ agent }, korean) => {
+      if (agent.position) return holding(agent, korean);
+      return korean
+        ? `1시간 추세와 4시간 추세가 같은 쪽을 가리킬 때까지 기다립니다. 다음 확인은 ${clock(agent.next_run_ms)}입니다.`
+        : `I'm waiting for the hourly and the 4-hour trends to point the same way. My next look is at ${clock(agent.next_run_ms)}.`;
+    },
+  },
+  {
     match: /what can you|\bhelp\b|who are you|뭘 할 수|무엇을 할 수|도움|할 수 있/i,
     say: (_, korean) => (korean
       ? "말하면 바로 합니다. 롱이나 숏 열기, 청산, 멈추기와 다시 시작, 설정 바꾸기, 그리고 “CPI 전까지 쉬어” 같은 규칙대로 거래하기. 자금을 빼거나 옮기는 것만은 못 합니다."

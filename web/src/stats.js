@@ -97,7 +97,46 @@ function showBrought(brought) {
   document.getElementById("brought-list").replaceChildren(...brought.recent.map(broughtRow));
 }
 
+// Whether this server runs the hourly rounds, read once: a server without them is never asked for them.
+let roundsOn = null;
+async function roundsRun() {
+  if (roundsOn === null) {
+    roundsOn = fetch("/onboard/config", { headers: { Accept: "application/json" } })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((config) => Boolean(config && config.rounds && config.rounds.on))
+      .catch(() => false);
+  }
+  return roundsOn;
+}
+
+// The hourly round's score, from the same public read the round card uses. Hidden while the rounds are off.
+async function loadRounds() {
+  const box = document.getElementById("stats-rounds");
+  if (!await roundsRun()) return;
+  try {
+    const response = await fetch("/rounds/now", { headers: { Accept: "application/json" }, cache: "no-store" });
+    if (!response.ok) throw new Error(String(response.status));
+    const now = await response.json();
+    box.hidden = !now.on;
+    if (!now.on) return;
+    const tally = now.tally || {};
+    const [mio, lobi, draw] = [tally.mio, tally.lobi, tally.draw].map((n) => Number(n) || 0);
+    document.getElementById("s-mio").textContent = String(mio);
+    document.getElementById("s-lobi").textContent = String(lobi);
+    document.getElementById("s-rounds").textContent = String(mio + lobi + draw);
+    const picks = now.round && now.round.picks ? Number(now.round.picks.long) + Number(now.round.picks.short) : 0;
+    document.getElementById("s-picks").textContent = String(picks);
+    const run = Number(now.record && now.record.streak) || 0;
+    const streak = document.getElementById("stats-streak");
+    streak.hidden = Math.abs(run) < 2;
+    streak.textContent = run >= 2 ? `Mio has won ${run} in a row.` : run <= -2 ? `Lobi has won ${-run} in a row.` : "";
+  } catch {
+    box.hidden = true; // the money and trades below stand on their own
+  }
+}
+
 async function load() {
+  loadRounds();
   const asof = document.getElementById("stats-asof");
   const errorEl = document.getElementById("stats-error");
   try {
@@ -117,7 +156,7 @@ async function load() {
     // The same network mark as the main page: on a test network, no real money is used.
     const net = document.getElementById("network-note");
     const testnet = stats.network !== "mainnet";
-    net.textContent = testnet ? "Test network" : "Injective";
+    net.textContent = testnet ? "Test network" : "Injective mainnet";
     net.dataset.net = testnet ? "testnet" : "mainnet";
     net.hidden = false;
 

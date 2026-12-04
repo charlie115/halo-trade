@@ -160,10 +160,10 @@ _ACTION_TEXT = {
     ),
 }
 
-# Signed only by the lab's operators (lab/web.py), never through /onboard/start: not an `Action`.
+# Signed only by the lab's operators (lab/web.py, ops_web.py), never through /onboard/start: not an `Action`.
 _ACTION_TEXT["lab"] = (
-    "Sign in to the halo-trade backtest lab on Injective {network}. It reads past prices and can queue research; "
-    "it cannot trade or move funds. It costs no gas. Only sign this on this site."
+    "Sign in to the halo-trade backtest lab and operations screens on Injective {network}. They read past prices and "
+    "the service's state, and can queue research; they cannot trade or move funds. It costs no gas. Only sign this on this site."
 )
 
 TELEGRAM_DISCONNECTED = "This chat is now disconnected from its wallet. You will get no more messages about it here."
@@ -305,6 +305,13 @@ def invited(ctx: AppContext, inj: str) -> bool:
     revoking never ask: a wallet taken off the list keeps every way out."""
     allowed = _invited_set(ctx.settings.allowed_wallets)
     return not allowed or inj in allowed
+
+
+def voice_allowed(ctx: AppContext, inj: Optional[str]) -> bool:
+    """Whether this wallet may hear and speak with the agents (HALO_VOICE_WALLETS). With no list every
+    owner may; with one, only the wallets on it, and never someone who is not signed in."""
+    listed = _invited_set(ctx.settings.voice_wallets)
+    return not listed or (inj is not None and inj in listed)
 
 
 def subaccount_id(eth_address: str) -> str:
@@ -593,6 +600,8 @@ async def onboard_config(request: Request) -> dict[str, Any]:
             # How far the account may fall from its high before the agent stops: shown, not chosen.
             "max_drawdown": str(ctx.settings.risk.max_drawdown),
             "max_leverage": str(ctx.settings.risk.max_leverage),
+            # Checks sat out after a losing exit: 0 is none, and the page then says nothing of a rest.
+            "cooldown_windows": ctx.settings.risk.cooldown_windows,
         },
         "agent_available": _agent_available(ctx),
         "telegram_bot": ctx.settings.telegram_bot_username if ctx.settings.telegram_configured else None,
@@ -602,6 +611,8 @@ async def onboard_config(request: Request) -> dict[str, Any]:
         "bridge": ctx.settings.bridge_on,
         # A wallet app can be connected through Reown's AppKit: the project's public id, or None.
         "reown_project_id": ctx.settings.reown_project_id or None,
+        # Whether a computer may sign with Bitget Wallet's browser extension (config.wallet_extension).
+        "wallet_extension": ctx.settings.wallet_extension,
         # Hourly rounds (rounds.py): whether they run, and the size and stop the join signature states.
         "rounds": {
             "on": ctx.settings.rounds_on,
@@ -706,9 +717,8 @@ def _check_signature(
 
 
 class VerifyIn(ProofIn):
-    # The wallet app the page signed in with, as it says of itself: "metamask-extension", "trust-app",
-    # "bitget-extension" and the like, or a wallet's own name through AppKit. Kept as a record only
-    # (`wallet_apps`).
+    # The wallet app the page signed in with, as it says of itself: "bitget-extension", "bitget-app",
+    # or a wallet app's own name over WalletConnect. Kept as a record only (`wallet_apps`).
     wallet_app: Optional[str] = Field(default=None, max_length=40)
 
     @field_validator("wallet_app")
@@ -819,6 +829,8 @@ async def onboard_status(request: Request, body: SessionIn) -> dict[str, Any]:
         "grant_expires_ms": grant.expires_ms,
         "balance_usd": str(account.equity),
         "available_usd": str(account.available),
+        # Whether this wallet gets the agents' voice (HALO_VOICE_WALLETS): the page hides it otherwise.
+        "voice": voice_allowed(ctx, inj),
         "min_deposit_usd": str(ctx.settings.risk.min_deposit_usd),
         "max_deposit_usd": str(ctx.settings.risk.max_deposit_usd),
     }
@@ -1066,8 +1078,6 @@ async def _start_run(ctx: AppContext, inj: str, sub: str, preset: str, chosen: O
                 return {"ok": True, "status": "active", "changed": False}
         if wallet["status"] not in ("active", "paused"):
             raise _Deny(409, "BAD_STATE", limit=f"status={wallet['status']}")
-        if db.execute("SELECT 1 FROM round_members WHERE user_id=? AND left_ms IS NULL", (wallet["id"],)).fetchone():
-            raise _Deny(409, "IN_ROUNDS")  # the agent and the rounds never trade one wallet: leave the rounds first
         if _slots_used(ctx, db, now, exclude_user=wallet["id"]) >= ctx.settings.max_users:
             raise _Deny(409, "USERS_FULL", limit=f"MAX_USERS={ctx.settings.max_users}")
         db.execute(

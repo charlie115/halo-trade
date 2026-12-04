@@ -334,12 +334,12 @@ code { font-family: var(--mono); font-size: 0.875em; }
 }
 .flow { display: grid; gap: 1rem; min-width: 0; align-content: start; }
 .intro { display: grid; gap: 1.5rem; align-content: start; min-width: 0; }
-.explore-strategies {
+.intro .hero-start {
   display: inline-flex; align-items: center; justify-self: start; gap: .75rem;
-  min-height: 2.875rem; padding: .375rem 1rem; border-radius: var(--r-md);
+  height: auto; min-height: 2.875rem; padding: .375rem 1.25rem; border: 1px solid var(--ink); border-radius: var(--r-md);
   text-decoration: none; font-weight: 600; color: var(--page); background: var(--ink);
 }
-.explore-strategies:hover { background: var(--ink-up); }
+.intro .hero-start:hover { background: var(--ink-up); }
 .wallet-picker {
   width: min(22rem, calc(100% - 2rem)); margin: auto; padding: 1.25rem; color: var(--ink);
   background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-lg);
@@ -347,7 +347,7 @@ code { font-family: var(--mono); font-size: 0.875em; }
 }
 .wallet-picker::backdrop { background: #1119; }
 .wallet-picker h2 { margin: 0 0 1rem; font-size: 1.35rem; }
-.wallet-option .wallet-tag { margin-left: .5rem; padding: .125rem .375rem; border-radius: var(--r-sm); background: var(--halo-wash); color: var(--halo-ink); font-size: .75rem; font-weight: 600; }
+.wallet-picker .wallet-notice { margin: -0.25rem 0 1rem; color: var(--loss); font-size: var(--fs-meta); }
 .wallet-picker .wallet-option {
   display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 3.25rem;
   margin-bottom: .5rem; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: var(--r-md);
@@ -356,6 +356,7 @@ code { font-family: var(--mono); font-size: 0.875em; }
 .wallet-picker .wallet-option:hover { border-color: var(--ink-2); }
 .wallet-option span { color: var(--ink-2); font-size: var(--fs-meta); font-weight: normal; }
 .wallet-picker .inline { width: 100%; min-height: 2.75rem; }
+.wallet-picker .wallet-host { margin: 0.75rem 0 0; text-align: center; color: var(--ink-3); font-size: var(--fs-meta); }
 .wallet-picker [role="status"] { text-align: center; color: var(--ink-2); font-size: var(--fs-meta); }
 .wallet-picker input { width: 100%; }
 @media (max-width: 34rem) {
@@ -368,8 +369,9 @@ code { font-family: var(--mono); font-size: 0.875em; }
 .explore-face { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 50%; overflow: hidden; background: var(--paper); }
 .explore-face::before { content: ""; grid-area: 1/1; width: 1.375rem; height: 1.375rem; background: var(--icon-candles) center / contain no-repeat; }
 .explore-face img { grid-area: 1/1; position: relative; width: 100%; height: 100%; object-fit: cover; }
-.explore-strategies > :last-child { padding-left: .75rem; }
 .layout.connected .visit-actions { display: none; }
+/* The example's own link only once the hero's "Try it without a wallet" has stepped aside. */
+.layout:not(.connected) .intro .example { display: none; }
 .market-note { padding: .65rem 1rem; color: var(--ink-2); background: var(--tint-1); border-radius: var(--r-sm); font-size: var(--fs-meta); }
 .market-note::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-right: .55rem; border-radius: 50%; background: var(--note); }
 .test-funds { padding: .65rem .875rem; border: 1px solid var(--line); border-radius: var(--r-sm); }
@@ -619,9 +621,10 @@ input::placeholder { color: var(--ink-3); opacity: 1; }
   -webkit-mask: var(--icon-check) center / contain no-repeat;
   mask: var(--icon-check) center / contain no-repeat;
 }
-.perm-line + .perm-line::before { background: var(--ink-2); -webkit-mask-image: var(--icon-noentry); mask-image: var(--icon-noentry); }
+/* Only what it can do carries a mark; the limits read as plain lines beside it. */
+.perm-line + .perm-line::before { visibility: hidden; }
 /* How long it lasts is neither a power nor a limit: a quiet clock, not a red cross. */
-.perm-line.perm-time::before { background: var(--ink-3); -webkit-mask-image: var(--icon-clock); mask-image: var(--icon-clock); }
+
 
 details > summary { cursor: pointer; }
 .error-detail { color: var(--ink-3); font-size: var(--fs-meta); }
@@ -644,7 +647,13 @@ details > summary { cursor: pointer; }
 .tech > summary::after,
 .tune-title::after { content: "\203A"; display: inline-block; margin-left: 0.5rem; color: var(--ink-3); }
 /* While the settings are open they say everything the summary under them would: it steps aside. */
-#tune[open] + #plan { display: none; }
+#tune[open] ~ #plan { display: none; }
+/* Step 4: the presets, then Start, then one optional fold for everything else. */
+.customize { padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.customize[open] { display: grid; gap: 1rem; }
+.customize > .tune { padding-top: 0; border-top: 0; }
+.start-note { margin: 0; }
+.preset-tag { margin-left: 0.5rem; padding: 0.0625rem 0.5rem; border-radius: var(--r-pill); background: var(--tint-2, var(--tint-1)); color: var(--ink-2); font-size: var(--fs-meta); font-weight: 500; }
 .amount-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .amount-chip { height: var(--h-sm); padding: 0 0.875rem; border-radius: var(--r-pill); font-size: var(--fs-meta); font-weight: 500; }
 #start-withdraw { justify-self: start; width: fit-content; }
@@ -962,6 +971,16 @@ body:has(.layout.dashboard) .foot { max-width: 100rem; }
 .withdraw-done-title::before { content: "\2713\00a0"; }
 .withdraw-done-text { overflow-wrap: anywhere; }
 .withdraw-done-text { color: var(--ink-2); font-size: var(--fs-meta); }
+/* After a withdrawal (the Funds panel and the chat's card): the note, then where to send it on from. */
+.withdrawn { display: grid; gap: 0.25rem; }
+.withdrawn p { margin: 0; }
+.withdraw-done-text[hidden] { display: none; }
+.withdraw-address { font-family: var(--mono); font-size: 0.8125rem; color: var(--ink); overflow-wrap: anywhere; }
+.withdraw-copy { min-height: 2rem; padding: 0 0.25rem; font-size: var(--fs-meta); }
+.withdraw-card .field { display: grid; gap: 0.375rem; margin: 0; }
+.withdraw-card .field label { color: var(--ink-2); font-size: var(--fs-meta); }
+.withdraw-card .field[hidden], .withdraw-card .proposal-actions[hidden] { display: none; }
+.withdraw-card-caution:empty { display: none; }
 .alert-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1067,7 +1086,7 @@ a.views-status:hover { background: var(--tint-2); }
 .result-figures { display: grid; gap: 0.25rem; }
 .result-number {
   margin-bottom: 0.5rem;
-  font-size: var(--fs-figure);
+  font-size: calc(var(--fs-figure) * 0.6); /* the score, under what the agent holds: not the headline */
   font-weight: 400;
   line-height: 0.95;
   letter-spacing: -0.04em;
@@ -1992,6 +2011,29 @@ body.chart-expanded { overflow: hidden; }
 .loss,
 .alarm { color: var(--loss); }
 
+/* While the wallet app on a phone is asked to approve something: where to look (wallet-wait.js). */
+.wallet-wait {
+  position: fixed;
+  top: 1rem;
+  left: 50%;
+  z-index: 60;
+  display: grid;
+  gap: 0.25rem;
+  width: max-content;
+  max-width: calc(100vw - 2rem);
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs-body);
+  box-shadow: var(--shadow-pop);
+  transform: translateX(-50%);
+}
+.wallet-wait[hidden], .wallet-wait [hidden] { display: none; }
+.wallet-wait p { margin: 0; }
+.wallet-wait-late { color: var(--ink-2); font-size: var(--fs-meta); }
+
 /* Chat: a launcher, a panel, bubbles and the proposal card */
 .chat-launch {
   position: fixed;
@@ -2009,6 +2051,8 @@ body.chart-expanded { overflow: hidden; }
   box-shadow: var(--shadow-pop);
 }
 .chat-launch:hover { border-color: var(--ink-3); background: var(--inset); color: var(--ink); }
+/* Room under every page for the floating button, so it never sits over a control. */
+body.has-chat .flow { padding-bottom: 4.5rem; }
 .chat-launch { transition: opacity var(--m-base) var(--ease), transform var(--m-base) var(--ease), visibility 0s linear 0s, background-color var(--m-fast) var(--ease); }
 .chat-launch:focus-visible { outline-offset: 3px; }
 .chat-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--ink); box-shadow: none; }
@@ -2232,7 +2276,8 @@ body.chart-expanded { overflow: hidden; }
 
 .agent-face { flex: none; position: relative; }
 .agent-name-row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .55rem; }
-.high-five-action { background: var(--paper); color: var(--ink); border: 1px solid color-mix(in srgb, var(--agent-accent) 65%, var(--line)); border-radius: var(--r-pill); padding: .125rem .55rem; min-height: 1.65rem; font: inherit; font-size: var(--fs-meta); font-weight: 600; line-height: 1.2; }
+/* A play button beside the name, said quietly: not the panel's main action. */
+.high-five-action { background: var(--tint-1); color: var(--ink-2); border: 0; border-radius: var(--r-pill); padding: .125rem .55rem; min-height: 1.65rem; font: inherit; font-size: var(--fs-meta); font-weight: 500; line-height: 1.2; }
 .high-five-action:hover, .high-five-action:focus-visible { text-decoration: underline; }
 .high-five-targets { position: absolute; inset: 0; pointer-events: none; }
 .high-five-hand { pointer-events: auto; position: absolute; transform: translate(-50%,-50%); width: max(44px, 28%); height: max(44px, 28%); min-height: 0; padding: 0; background: transparent; border: 0; border-radius: 50%; touch-action: manipulation; cursor: pointer; }
@@ -2639,21 +2684,33 @@ body.has-views .chat[data-size="expanded"] {
   body.has-chat .flow { padding-bottom: 4rem; }
 }
 
-/* Account, on every width: money and access first; then settings and Telegram; who keeps which
-   promise; the setup steps last. A wide screen sets them side by side. */
+/* Account, on every width: the owner's tools first (money, Telegram, the public record, settings);
+   then, folded, the setup, what protects the money and the access. */
 .layout.dashboard .view-account > .account-demo { order: 0; }
 .layout.dashboard .view-account > #funds { order: 1; }
 .layout.dashboard .view-account > #agent-telegram { order: 2; }
-.layout.dashboard .view-account > #agent-settings { order: 3; }
-.layout.dashboard .view-account > #guards { order: 4; }
+.layout.dashboard .view-account > #agent-record { order: 3; }
+.layout.dashboard .view-account > #agent-settings { order: 4; }
 .layout.dashboard .view-account > .setup { order: 5; }
-.layout.dashboard .view-account > #manage { order: 6; }
+.layout.dashboard .view-account > #guards { order: 6; }
+.layout.dashboard .view-account > #manage { order: 7; }
+details.guards > summary { list-style: none; cursor: pointer; }
+details.guards > summary::-webkit-details-marker { display: none; }
+details.guards > summary h2::after { content: "\203A"; display: inline-block; margin-left: 0.5rem; color: var(--ink-3); font-weight: 500; }
+details.guards[open] > summary h2::after { transform: rotate(90deg); }
+details.guards[open] > summary { margin-bottom: 1rem; }
 .view-title { display: none; }
 .layout.dashboard .view-title { display: block; order: -10; margin-bottom: -1.5rem; color: var(--ink); font-size: var(--fs-title); font-weight: 600; }
 #funds .manage-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; row-gap: 0.25rem; }
 #funds .manage-head h2 { grid-column: 1 / -1; }
 #funds .funds-available { color: var(--ink); font-size: var(--fs-value); font-weight: 400; letter-spacing: var(--track-snug); font-variant-numeric: tabular-nums; }
 #funds .funds-available.is-unread { color: var(--ink-2); font-size: var(--fs-body); }
+/* Before the agent starts: one quiet line, the amount and a Withdraw link, not a card of its own. */
+#funds.is-quiet { padding-block: 0.25rem; border: 0; background: none; box-shadow: none; }
+#funds.is-quiet .manage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+#funds.is-quiet .manage-head h2 { display: none; }
+#funds.is-quiet .funds-available, #funds.is-quiet .funds-available .funds-unit, #funds.is-quiet .funds-word { color: var(--ink-3); font-size: var(--fs-meta); letter-spacing: 0; }
+#funds.is-quiet #withdraw-open { height: auto; padding: 0; border: 0; background: none; color: var(--ink-2); font-size: var(--fs-meta); font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); }
 .funds-unit { margin-left: 0.2em; color: var(--ink-3); font-size: 0.55em; font-weight: 500; letter-spacing: 0; }
 .funds-word { margin-left: 0.5rem; color: var(--ink-3); font-size: var(--fs-meta); letter-spacing: 0; }
 #revoke-btn { height: auto; padding: 0.25rem 0; border-color: transparent; background: none; font-weight: 600; }
@@ -2663,8 +2720,7 @@ body.has-views .chat[data-size="expanded"] {
 /* Telegram: the label and its button on one line; who it is connected as on its own line under them. */
 #agent-telegram .manage-head h2 { margin-right: auto; }
 #telegram-state { order: 1; flex-basis: 100%; margin-right: 0; color: var(--ink-2); }
-/* The public record: laid out as Telegram is, and next after it. */
-.layout.dashboard .view-account > #agent-record { order: 2; }
+/* The public record: laid out as Telegram is, and next after it (order above). */
 #agent-record .manage-head h2 { margin-right: auto; }
 #record-share-state { order: 1; flex-basis: 100%; margin-right: 0; color: var(--ink-2); }
 .layout.dashboard .view-account > .setup:has(.step:is([data-state="active"], [data-state="blocked"])) { order: -1; }
@@ -2767,7 +2823,7 @@ body.has-views .chat[data-size="expanded"] {
 .publish-status a { color: var(--ink); font-weight: 600; }
 
 /* A signed-in newcomer can finish the current step without scanning the account page. */
-#setup-details, #waiting-more, .setup-progress, .guided-review, .guided-source, .faucet-title { display: none; }
+#setup-details, .guided-example, #waiting-more, .setup-progress, .guided-review, .guided-source, .faucet-title { display: none; }
 .clawbie-byline { display: flex; align-items: center; gap: .5rem; color: var(--ink-2); font-size: var(--fs-meta); }
 .clawbie-byline img { width: 2rem; height: 2rem; object-fit: cover; border-radius: 50%; }
 .before-first-trade .agent-say { margin-top: .5rem; }
@@ -2785,10 +2841,12 @@ body.has-views .chat[data-size="expanded"] {
   .guided:not(.setup-details-open) .current-step::after { display: none; }
   .guided .guided-source:not([hidden]) { display: block; font-size: var(--fs-meta); color: var(--ink-2); }
   .before-first-trade #waiting-more { display: inline-flex; align-self: start; min-height: 2.75rem; }
-  #view-overview:not(.waiting-expanded) .before-first-trade :is(.dash-numbers, #ask),
-  #view-overview:not(.waiting-expanded) .before-first-trade ~ #now { display: none; }
+  #view-overview:not(.waiting-expanded) .before-first-trade #ask,
+  #view-overview:not(.waiting-expanded) .before-first-trade ~ :is(#now, .dash-numbers) { display: none; }
   .guided .setup-progress { display: block; padding-top: .875rem; color: var(--ink-2); font-size: var(--fs-meta); font-weight: 600; }
   .guided #setup-details { display: inline-flex; min-height: 2.75rem; color: var(--ink-2); }
+  .guided .guided-example { display: block; margin: 0; font-size: var(--fs-meta); }
+  .guided .guided-example a { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--ink-2); }
   .guided:not(.setup-details-open) .current-step { grid-template-columns: minmax(0,1fr); padding-top: .5rem; }
   .guided:not(.setup-details-open) .current-step .num { display: none; }
   .guided:not(.setup-details-open) .current-step .step-body { margin-inline-start: 0; }
@@ -2854,12 +2912,77 @@ body.has-views .chat[data-size="expanded"] {
 .rounds-call { font-weight: 700; letter-spacing: 0.04em; }
 .rounds-side[data-side="long"] .rounds-call { color: var(--gain); }
 .rounds-side[data-side="short"] .rounds-call { color: var(--loss); }
-.rounds-line { color: var(--ink-3, var(--ink)); font-size: var(--fs-meta); overflow-wrap: anywhere; }
+.rounds-line { color: var(--ink-3, var(--ink)); font-size: var(--fs-meta); overflow-wrap: break-word; word-break: keep-all; }
 .rounds-vs { color: var(--ink-3, var(--ink)); font-size: var(--fs-meta); text-transform: uppercase; }
+.rounds-tools { display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: -0.5rem; font-size: var(--fs-meta); }
+.rounds-tools button[aria-pressed="true"] { color: var(--halo); font-weight: 600; }
+.rounds-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.375rem; }
+.rounds-conf { color: var(--halo); font-size: var(--fs-meta); letter-spacing: 0.08em; }
+.rounds-side .rounds-line { position: relative; margin-top: 0.25rem; padding: 0.375rem 0.5rem; border-radius: 10px; background: var(--paper); color: var(--ink); line-height: 1.4; }
+.rounds-side .rounds-line:empty { display: none; }
+.rounds-side[data-thinking="1"] .rounds-line::after { content: ""; display: inline-block; width: 1.25em; text-align: left; animation: rounds-dots 1.2s steps(4, end) infinite; }
+.rounds-side.speaking { border-color: var(--halo); }
+.rounds-side.speaking img { box-shadow: 0 0 0 2px var(--halo); animation: rounds-pulse 0.9s ease-in-out infinite alternate; }
+.rounds-feed { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.rounds-feed:empty { display: none; }
+.rounds-feed li { display: grid; grid-template-columns: 2rem 1fr; gap: 0.5rem; align-items: start; }
+.rounds-feed li[data-speaker="lobi"] { grid-template-columns: 1fr 2rem; }
+.rounds-feed li[data-speaker="lobi"] img { grid-column: 2; grid-row: 1; }
+.rounds-feed li[data-speaker="lobi"] .rounds-bubble { grid-column: 1; grid-row: 1; justify-self: end; }
+.rounds-feed img { width: 2rem; height: 2rem; border-radius: 50%; object-fit: cover; }
+.rounds-bubble { max-width: 32rem; padding: 0.375rem 0.625rem; border: 1px solid var(--line); border-radius: 12px; background: var(--tile); font-size: var(--fs-meta); line-height: 1.4; overflow-wrap: break-word; word-break: keep-all; }
+.rounds-bubble b { margin-right: 0.375rem; }
+.rounds-bubble time { color: var(--ink-3, var(--ink)); font-variant-numeric: tabular-nums; }
+.rounds-bubble p { margin: 0.125rem 0 0; }
+.rounds-feed li.speaking .rounds-bubble { border-color: var(--halo); }
+.rounds-feed[data-voice="1"] .rounds-bubble { cursor: pointer; }
+@keyframes rounds-dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+@keyframes rounds-pulse { from { transform: scale(1); } to { transform: scale(1.06); } }
+@media (prefers-reduced-motion: reduce) { .rounds-side.speaking img, .rounds-side[data-thinking="1"] .rounds-line::after { animation: none; } }
+/* Battle Mio: the viewer's corner, the live score of Mio's side, the crowd's split, the result. */
+.rounds-you { display: grid; gap: 0.25rem; align-content: center; min-height: 100%; padding: 0.625rem 0.75rem; border: 1px dashed var(--line); border-radius: 12px; background: var(--tile); }
+.rounds-you[data-stance] { border-style: solid; }
+.rounds-you[data-side="long"] { border-color: color-mix(in srgb, var(--gain) 60%, var(--line)); }
+.rounds-you[data-side="short"] { border-color: color-mix(in srgb, var(--loss) 60%, var(--line)); }
+.rounds-you[data-side="long"] .rounds-you-pick { color: var(--gain); }
+.rounds-you[data-side="short"] .rounds-you-pick { color: var(--loss); }
+.rounds-you.won { box-shadow: 0 0 0 1px var(--halo) inset; }
+.rounds-you-pick { font-weight: 700; }
+.rounds-you-pick:empty, .rounds-you-line:empty { display: none; }
+.rounds-you-line { color: var(--ink-3, var(--ink)); font-size: var(--fs-meta); }
+.rounds-score, .rounds-crowd { display: grid; gap: 0.25rem; }
+.rounds-score[hidden], .rounds-crowd[hidden], .rounds-result[hidden], .rounds-boards[hidden] { display: none; }
+.rounds-bar, .rounds-split { position: relative; height: 0.625rem; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--loss) 35%, var(--tile)); }
+.rounds-split { height: 0.375rem; background: color-mix(in srgb, var(--ink) 18%, var(--tile)); }
+.rounds-bar-mio, .rounds-split-ride { display: block; height: 100%; border-radius: inherit; background: var(--halo); transition: width 0.6s ease; }
+.rounds-score-text, .rounds-crowd-text { margin: 0; font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+.rounds-score[data-lead="mio"] .rounds-score-text { color: var(--halo); }
+.rounds-score[data-lead="fade"] .rounds-score-text { color: var(--loss); }
+.rounds-crowd-text { color: var(--ink-3, var(--ink)); }
+.rounds-result { margin: 0; padding: 0.625rem 0.75rem; border-radius: 12px; background: var(--tile); font-weight: 700; text-align: center; }
+.rounds-result[data-outcome="beat"], .rounds-result[data-outcome="with"] { background: color-mix(in srgb, var(--halo) 18%, var(--tile)); color: var(--ink); animation: rounds-win 0.6s ease-out 1; }
+@keyframes rounds-win { from { transform: scale(0.96); opacity: 0.4; } to { transform: scale(1); opacity: 1; } }
+.rounds-record { margin: 0; font-size: var(--fs-meta); font-weight: 600; }
+.rounds-record:empty { display: none; }
+.rounds-boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.75rem; margin-top: 0.625rem; }
+.rounds-boards h4 { margin: 0; font-size: var(--fs-meta); }
+.rounds-board-note { margin: 0 0 0.25rem; color: var(--ink-3, var(--ink)); font-size: var(--fs-meta); }
+.rounds-boards ol { margin: 0; padding-left: 1.25rem; font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .rounds-bar-mio, .rounds-split-ride { transition: none; } .rounds-result { animation: none; } }
 .rounds-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .rounds-pick { flex: 1 1 10rem; }
 .rounds-pick[data-side="long"] { background: var(--gain); border-color: var(--gain); color: var(--on-halo); }
 .rounds-pick[data-side="short"] { background: var(--loss); border-color: var(--loss); color: var(--on-halo); }
+/* Long is green and short red, whether it rides with Mio or fades her: the words say which. */
+/* Korean breaks between words, never inside one (the card's lang follows its switch). */
+.rounds :is(.rounds-you-line, .rounds-score-text, .rounds-crowd-text, .rounds-result, .rounds-now, #rounds-note) { word-break: keep-all; overflow-wrap: break-word; }
+/* The battle has its place on the Overview, after the agent's own status and position (the agent is
+   what the owner came for); the other pages are the agent's own. */
+.layout.dashboard:not([data-view="overview"]) #rounds { display: none; }
+.layout.dashboard .flow > #rounds { order: 1; }
+/* During setup the step's own button is the filled one: joining the battle is a plain button beside it. */
+.layout:not(.dashboard) #rounds-join { border-color: var(--line-strong); background: transparent; color: var(--ink); }
+.layout:not(.dashboard) #rounds-join:hover { background: var(--tint-1); }
 .rounds-mine { display: grid; gap: 0.375rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
 .rounds-now { margin: 0; font-weight: 600; }
 .rounds-history, .rounds-recent { display: grid; gap: 0.25rem; margin: 0; padding: 0; list-style: none; font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
@@ -2872,3 +2995,5 @@ body.has-views .chat[data-size="expanded"] {
   .rounds-duel { grid-template-columns: 1fr; }
   .rounds-vs { justify-self: center; }
 }
+/* Korean breaks between words, never inside one; a long word still wraps rather than overflow. */
+.msg-text, .chat-teaser, .agent-say { word-break: keep-all; overflow-wrap: break-word; }

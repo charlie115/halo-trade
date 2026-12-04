@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import {
   amountProblem, canBring, chainHex, chainParams, costWords, emptyWords, errorWords, etaWords, holdingWords, limitWords, nothingToBring, pickSource, pollDelay, progressOf,
-  receiveWords, settled, signWords, sourceKey, suggestAmount, transferWords, trim, worthOf,
+  receiveWords, settled, shortWords, signWords, sourceKey, suggestAmount, transferWords, trim, unreportedWords, worthOf,
 } from "../src/bring-model.js";
 
 const source = (over = {}) => ({
@@ -60,16 +60,17 @@ test("the amount offered is what the wallet lacks, inside what the source holds 
 });
 
 test("a quote says what it costs, how long it takes and what the wallet will ask", () => {
-  assert.equal(costWords(quote()), "0.000332 USDC kept by the route");
+  assert.equal(costWords(quote()), "Less than 0.01 USDC kept by the route");
   assert.equal(costWords(quote({ amount_in: "20", expected_out: "20" })), "Nothing kept by the route");
   assert.equal(
     costWords(quote({ provider: "debridge", symbol: "USDT", amount_in: "50", expected_out: "49.783596", flat_fee: { amount: "0.005", symbol: "BNB" } })),
-    "0.216404 USDT kept by the route, plus 0.005 BNB from your wallet",
+    "About 0.22 USDT kept by the route, plus 0.005 BNB from your wallet",
   );
   assert.deepEqual([etaWords(20), etaWords(1), etaWords(60), etaWords(1080)], ["About 20 seconds", "About 10 seconds", "About 60 seconds", "About 18 minutes"]);
   assert.equal(signWords(quote()), "Your wallet will ask twice on Arbitrum Sepolia: to allow it, then to send it.");
   assert.equal(signWords(quote({ steps: [{ kind: "send" }] })), "Your wallet will ask once on Arbitrum Sepolia.");
-  assert.deepEqual([trim("19.999668"), trim("0.000332"), trim("1234.5"), trim("x")], ["20", "0.000332", "1,234.5", "x"]);
+  // Cut, never rounded up: what arrived is never said to be more than it is.
+  assert.deepEqual([trim("19.999668"), trim("0.000332"), trim("1234.5"), trim("50.11"), trim("0.9999999"), trim("x")], ["19.99", "0.000332", "1,234.5", "50.11", "0.999999", "x"]);
 });
 
 test("a transfer shows how far it got, and where it stopped", () => {
@@ -87,7 +88,7 @@ test("a transfer shows how far it got, and where it stopped", () => {
 test("each state has one plain sentence, and none of them blames the wallet's funds on us", () => {
   assert.equal(transferWords(transfer()), "20 USDC from Arbitrum Sepolia: waiting for Arbitrum Sepolia to confirm it.");
   assert.equal(transferWords(transfer({ state: "arriving" })), "20 USDC from Arbitrum Sepolia is on its way. You can close this page.");
-  assert.equal(transferWords(transfer({ state: "arrived", amount_out: "19.999668" })), "20 USDC arrived in your wallet on Injective.");
+  assert.equal(transferWords(transfer({ state: "arrived", amount_out: "19.999668" })), "19.99 USDC arrived in your wallet on Injective.");
   assert.match(transferWords(transfer({ state: "failed", detail: "SOURCE_REVERTED" })), /Nothing left your wallet except the network fee/);
   assert.match(transferWords(transfer({ state: "failed", detail: "CANCELLED" })), /returns the funds to your wallet/);
   assert.equal(transferWords(transfer({ state: "failed", detail: "SOMETHING_NEW" })), "This transfer did not go through.");
@@ -100,6 +101,12 @@ test("a refusal is said in a sentence, with the server's own figure where it gav
   assert.equal(errorWords("AMOUNT_BELOW_MIN", null, bnb), "The least you can bring from BNB Chain is 50 USDT.");
   assert.equal(errorWords("AMOUNT_OVER", "max_usd=250", bnb), "The most in one transfer is 250 USDT.");
   assert.equal(errorWords("NO_GAS", null, bnb), "This wallet has no BNB on BNB Chain to pay that chain's network fee.");
+  assert.equal(
+    errorWords("FEE_SHORT", "need=0.005552", bnb),
+    "This route needs about 0.005552 BNB in your wallet on BNB Chain: its flat fee and the network fee. Add BNB there, then try again. Nothing was sent.",
+  );
+  assert.match(errorWords("ROUTE_BUSY", null, bnb), /asked too often just now\. Try again in a few minutes/);
+  assert.match(errorWords("ROUTE_BUSY_FAST", null, bnb), /Untick it to send the standard way/);
   assert.match(errorWords("ROUTE_REFUSED"), /its decision, not ours/);
   assert.match(errorWords("SEND_REJECTED"), /Nothing was sent/);
   assert.match(errorWords("NEVER_HEARD_OF_IT"), /Nothing was sent/);
@@ -145,6 +152,8 @@ test("the quick route has its own minimum, and is said to cost something", () =>
   assert.equal(suggestAmount(quick({ balance: "400" }), 0), "5");
   assert.equal(suggestAmount(quick({ balance: "8" }), 50, true), ""); // too little for the quick route's minimum
   assert.equal(limitWords(quick()), "From 5 to 250 USDC in one transfer.");
+  assert.equal(limitWords(source({ max_usd: "10000" })), "From 5 to 10,000 USDC in one transfer.");
+  assert.equal(errorWords("AMOUNT_OVER", "max_usd=10000", source()), "The most in one transfer is 10,000 USDC.");
   assert.equal(limitWords(quick(), true), "From 10 to 250 USDC in one transfer. The quick way keeps a small share, shown before you send.");
   assert.equal(limitWords(source({ chain: "BNB Chain", symbol: "USDT", provider: "debridge", min_usd: "50" })), "From 50 to 250 USDT in one transfer. This route adds a flat fee, shown before you send.");
   assert.equal(limitWords(source({ symbol: "USDT", provider: "lifi", min_usd: "10" })), "From 10 to 250 USDT in one transfer. It is swapped to USDC on the way; the cost is shown before you send.");
@@ -200,14 +209,32 @@ test("dollars are offered before a coin, and a coin only when no dollar token ho
 
 test("a swap on the way is told as an estimate with its floor, and its cost in dollars", () => {
   const swapped = quote({ provider: "lifi", chain: "Base", symbol: "ETH", coin: true, amount_in: "0.02", worth: "30.5422", expected_out: "30.407681", min_out: "30.255568", eta_s: 10, steps: [{ kind: "send" }] });
-  assert.equal(receiveWords(swapped), "About 30.41 USDC on Injective, at least 30.26");
+  assert.equal(receiveWords(swapped), "About 30.4 USDC on Injective, at least 30.25");
   assert.equal(costWords(swapped), "About 0.13 dollars kept by the route and the swap");
   assert.equal(costWords({ ...swapped, expected_out: "30.56" }), "Almost nothing kept by the route and the swap"); // the swap beat the price feed
   assert.equal(signWords(swapped), "Your wallet will ask once on Base.");
   assert.equal(etaWords(swapped.eta_s), "About 10 seconds");
   const moved = quote({ provider: "lifi", fast: true, worth: "20", expected_out: "19.945411", min_out: "19.945385", eta_s: 10 });
-  assert.equal(receiveWords(moved), "19.945411 USDC on Injective"); // nothing swapped: the figure is the figure
-  assert.equal(costWords(moved), "0.054589 USDC kept by the route");
-  assert.equal(receiveWords(quote()), "19.999668 USDC on Injective");
+  assert.equal(receiveWords(moved), "About 19.94 USDC on Injective"); // nothing swapped: the figure, rounded down to the cent
+  assert.equal(costWords(moved), "About 0.05 USDC kept by the route");
+  assert.equal(receiveWords(quote()), "About 19.99 USDC on Injective"); // never rounded up to more than arrives
   assert.equal(transferWords(transfer({ symbol: "ETH", chain: "Base", amount_in: "0.02", state: "arriving" })), "0.02 ETH from Base is on its way. You can close this page.");
+});
+
+test("what would arrive short of the smallest deposit is said before sending, with what to bring instead", () => {
+  // The wallet lacks 20 on Injective; 20 sent lands 19.999668.
+  assert.equal(shortWords(quote(), 20), "About 19.999668 USDC arrives, 0.000332 short of the smallest deposit. Bring 20.05 USDC instead.");
+  assert.equal(shortWords(quote({ amount_in: "20.2", expected_out: "20.199668", min_out: "20.199668" }), 20), ""); // enough
+  assert.equal(shortWords(quote(), 0), ""); // nothing lacking: any amount tops up
+  assert.equal(shortWords(quote(), null), ""); // the wallet's balance on Injective not read: nothing said
+  const swapped = quote({ coin: true, symbol: "ETH", amount_in: "0.01", expected_out: "15.2", min_out: "15.1" });
+  assert.equal(shortWords(swapped, 20), "About 15.2 USDC arrives, 4.9 short of the smallest deposit. Bring a little more.");
+});
+
+test("a send the server was not told of says not to send it again", () => {
+  assert.equal(
+    unreportedWords("Arbitrum"),
+    "Your transfer was sent on Arbitrum, but this page could not tell the server to follow it yet. Do not send it again: tell the server once more instead.",
+  );
+  assert.match(unreportedWords("Arbitrum", true), /can no longer follow it here\. The funds went where that transaction sent them/);
 });

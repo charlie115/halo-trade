@@ -74,6 +74,14 @@ test("the limits are the chosen ones, in USDC once the balance is read", () => {
   assert.equal(unread[0], "Sizes the trade so its stop-loss loses at most 1% of the account.");
 });
 
+test("the rest after a loss is said only where the server keeps one", () => {
+  const rest = "After a loss it rests before the next trade.";
+  const kept = flowSteps({ preset: trend, tuning: TREND.defaults, plan: { ...PLAN, cooldown_windows: 2 }, balance: 150 })[3].lines;
+  assert.ok(kept.includes(rest));
+  const none = flowSteps({ preset: trend, tuning: TREND.defaults, plan: { ...PLAN, cooldown_windows: 0 }, balance: 150 })[3].lines;
+  assert.ok(!none.includes(rest));
+});
+
 test("before a strategy is chosen, the server's plan stands in", () => {
   const steps = flowSteps({ ticker: "BTC/USDC PERP", plan: PLAN });
   assert.equal(steps[0].title, "Every 15 minutes, it reads the market");

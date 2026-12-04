@@ -48,3 +48,11 @@ def chat_history(ctx: Any, user_id: int) -> dict[str, Any]:
 
 async def telegram_answer(service: Any, user: Any, text: str) -> str:
     return NOT_HERE
+
+
+async def round_open(ctx: Any, facts: Any) -> None:
+    return None
+
+
+async def round_talk(ctx: Any, slot: str, facts: Any) -> None:
+    return None

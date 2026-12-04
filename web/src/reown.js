@@ -1,11 +1,15 @@
-// Every wallet the chooser does not name: other browser extensions, and wallet apps, which AppKit
-// reaches by a QR code on a computer or a hand-over to the app on a phone. It brings back a provider
-// that speaks the same EIP-1193 this page already uses with an extension. Set up as HaloArena's site
-// has it (the same pinned packages, the same features switched off, extensions included), with one
-// difference: its usage analytics are off. (It still tells Reown that it started and that a wallet
-// connected: AppKit sends those two whatever the switch says.) Heavy, so it is loaded only when
-// chosen, or when this tab was connected this way before.
+// A wallet app the browser cannot reach by itself: a phone's own browser, or a computer with no
+// extension. Reown's AppKit shows the QR code or hands over to the app and brings back a provider
+// that speaks the same EIP-1193 this page already uses with an extension. Set up as HaloArena's
+// site has it (the same pinned packages, the same features switched off), with two differences:
+// this page reaches browser extensions itself, so AppKit offers only what goes through
+// WalletConnect, and its usage analytics are off. (It still tells Reown that it started and that
+// a wallet connected: AppKit sends those two whatever the switch says.) Heavy, so it is loaded
+// only when chosen, or when this tab was connected this way before.
 import { createAppKit } from "@reown/appkit";
+// AppKit's own list of wallets, read for Bitget Wallet's entry, so its window can open at that
+// wallet's QR code. The same single copy AppKit uses (package.json's overrides keep it one).
+import { ApiController } from "@reown/appkit-controllers";
 import { WagmiAdapter } from "@reown/appkit-adapter-wagmi";
 import { arbitrum, arbitrumSepolia, base, baseSepolia, bsc, mainnet, sepolia } from "@reown/appkit/networks";
 
@@ -13,13 +17,10 @@ import mark from "./assets/mark.svg";
 
 const RESUME_MS = 6_000; // how long a tab that was connected waits for its session to come back
 const NAMESPACE = "eip155";
-// The wallets this site's own chooser names come first in AppKit's list too, then OKX and Binance.
-// Their ids are Reown's own, from its public wallet list (read 2026-12-04).
-const METAMASK = "c57ca95b47569778a828d19178114f4db188b89b763c899ba0be274e97267d96";
-const TRUST_WALLET = "4622a2b2d6af1c9844944291e5e7351a6aa24cd7b23099efac1b2fd875da31a0";
+// Bitget Wallet only: AppKit lists it alone (its id is Reown's own, from its public wallet list). Its
+// QR code can still be scanned by any wallet app, so the name the app gives is checked after it connects.
 const BITGET_WALLET = "38f5d18bd8522c244bdd70cb4a68e0e718865155811c043f052fb9f1c51de662";
-const OKX_WALLET = "971e689d0a5be527bac79629b4ee9b925e82208e5168b733496a09c0faed0709";
-const BINANCE_WALLET = "8a0ee50d1f22f6651afcae7eb4253e52a3310b90af5daef78a8c4929a9bb99d4";
+const BITGET_NAME = /bitget/i;
 
 let kit = null;
 
@@ -41,12 +42,11 @@ function start({ projectId, testnet }) {
     metadata: { name: "HaloTrade", description: "An AI trading agent on Injective", url: window.location.origin, icons: [new URL(mark, window.location.origin).href] },
     themeMode: document.documentElement.dataset.theme === "light" ? "light" : "dark",
     themeVariables: { "--w3m-accent": "#eb6a33", "--w3m-border-radius-master": "1px" },
-    featuredWalletIds: [METAMASK, TRUST_WALLET, BITGET_WALLET, OKX_WALLET, BINANCE_WALLET],
-    // Browser extensions too, as on HaloArena's site: OKX, Binance, Rabby, Coinbase's and the rest,
-    // each as it announces itself (EIP-6963). Not Coinbase's own SDK: its smart wallet cannot sign
-    // Injective's transactions, which need a key's own signature.
-    enableInjected: true,
-    enableEIP6963: true,
+    featuredWalletIds: [BITGET_WALLET],
+    includeWalletIds: [BITGET_WALLET],
+    allWallets: "HIDE", // its search lists only the one wallet anyway
+    enableInjected: false,
+    enableEIP6963: false,
     enableCoinbase: false,
     features: { analytics: false, email: false, socials: false, swaps: false, onramp: false, send: false, receive: false, history: false },
   });
@@ -61,15 +61,33 @@ export function reownWalletName() {
   return info && typeof info.name === "string" ? info.name.slice(0, 40) : null;
 }
 
+/** Whether the connected wallet app is Bitget Wallet, by the name it gives. */
+export const isBitget = (name) => BITGET_NAME.test(String(name || ""));
+
+/** Bitget Wallet's entry in Reown's wallet list, or null where that list cannot be read. Without its
+ * extension's names and links: AppKit would otherwise offer a "Browser" tab, and with the extension
+ * installed open at it, where the app's QR code (a phone: the hand-over to the app) is meant. */
+async function bitgetListing() {
+  try {
+    if (!ApiController.state.featured.some((wallet) => wallet.id === BITGET_WALLET)) await ApiController.fetchFeaturedWallets();
+  } catch {
+    // Unreadable: AppKit's own first window still lists it.
+  }
+  const listing = ApiController.state.featured.find((wallet) => wallet.id === BITGET_WALLET);
+  return listing ? { ...listing, rdns: null, injected: null, desktop_link: null, webapp_link: null } : null;
+}
+
 /** Opens AppKit and resolves with the connected wallet's provider, or null when it is closed without one.
- * A session this browser still holds is used as it is, with nothing opened. */
-export async function connectReown(options) {
+ * With `wallet: "bitget"` it opens at Bitget Wallet's own QR code (on a phone, its hand-over to the
+ * app) instead of AppKit's list. A session this browser still holds is used as it is, with nothing opened. */
+export async function connectReown(options, { wallet = null } = {}) {
   const app = start(options);
   try {
     await app.ready();
   } catch {
     // Not ready is not connected: the window below says what is wrong.
   }
+  const listing = wallet === "bitget" && !connected(app) ? await bitgetListing() : null;
   return new Promise((resolve) => {
     let settled = false;
     let stopProviders = () => {};
@@ -96,7 +114,7 @@ export async function connectReown(options) {
     });
     const already = connected(app);
     if (already) finish(already);
-    else app.open({ view: "Connect" }).catch(() => finish(null));
+    else app.open(listing ? { view: "ConnectingWalletConnect", data: { wallet: listing } } : { view: "Connect" }).catch(() => finish(null));
   });
 }
 

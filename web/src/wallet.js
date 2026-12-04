@@ -63,24 +63,34 @@ if (typeof window !== "undefined" && window.addEventListener) {
   window.dispatchEvent(new Event("eip6963:requestProvider"));
 }
 
-// Other wallets also say `isMetaMask`, to work with sites written for it: none of them is taken for
-// MetaMask itself.
-const NOT_METAMASK = ["isBitKeep", "isBitgetWallet", "isTrust", "isTrustWallet", "isOkxWallet", "isRabby", "isBraveWallet", "isCoinbaseWallet", "isPhantom"];
+// On a computer Bitget Wallet's browser extension is not used once the server says so and the app
+// can be reached by its QR code instead (config `wallet_extension`, `reown_project_id`): the team's
+// decision of 12-04, the extension not working with the Bitget Wallet app. On a touch screen the
+// injected provider is the app's own browser, which stays.
+let extensionOff = false;
 
-/** The provider of a wallet this page names in its chooser (MetaMask, Trust Wallet, Bitget Wallet:
- * extension, or the app's own browser on a phone), or a wallet connected through AppKit, which holds
- * the rest (other extensions and wallet apps by QR code). */
+export const touchScreen = () => typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+
+/** Whether a computer must connect through the app's QR code: from the server's settings. */
+export function qrOnly(config, touch = touchScreen()) {
+  return !touch && Boolean(reownOptions(config)) && !config.wallet_extension;
+}
+
+/** Applies the server's settings before any provider is looked for. */
+export function useWalletPolicy(config) {
+  extensionOff = qrOnly(config);
+}
+
+/** The provider of a wallet this page works with: Bitget Wallet's (its app's own browser, or the
+ * extension where that is allowed), or a wallet app's through AppKit. No other injected wallet is
+ * ever used, whatever `window.ethereum` holds. */
 export function providerFor(wallet) {
   const legacy = [window.ethereum, ...(window.ethereum?.providers || [])];
+  // Bitget has gone by several names; Injective's own wallet code looks for all of these.
   const bitget = window.bitkeep?.ethereum || window.bitgetWallet?.ethereum
-    || announced.get("com.bitget.web3")
-    || legacy.find((provider) => provider?.isBitKeep || provider?.isBitgetWallet);
-  const trust = announced.get("com.trustwallet.app") || window.trustwallet
-    || legacy.find((provider) => provider?.isTrust || provider?.isTrustWallet);
-  if (wallet === "bitget") return bitget;
-  if (wallet === "trust") return trust;
-  if (wallet === "metamask") return announced.get("io.metamask") || legacy.find((provider) =>
-    provider?.isMetaMask && provider !== bitget && provider !== trust && !NOT_METAMASK.some((flag) => provider[flag]));
+    || announced.get("com.bitget.web3") || announced.get("com.bitget.wallet")
+    || legacy.find((provider) => provider?.isBitKeep || provider?.isBitgetWallet || provider?.isBitGet);
+  if (wallet === "bitget") return extensionOff ? undefined : bitget;
   if (wallet === REOWN) return reownProvider;
   return undefined;
 }
@@ -90,14 +100,61 @@ export function providerFor(wallet) {
 export function walletAppName() {
   const saved = savedWallet();
   if (saved === REOWN) return reownAppName || "walletconnect";
-  if (["metamask", "trust", "bitget"].includes(saved)) {
-    const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-    return `${saved}-${touch ? "app" : "extension"}`;
-  }
+  if (saved === "bitget") return touchScreen() ? "bitget-app" : "bitget-extension";
   return null;
 }
 
+// A wallet app connected through AppKit is asked on a phone (or in another app), with nothing on this
+// screen: while it is asked to approve something, listeners are told (wallet-wait.js says where to
+// look). Reads such as eth_chainId ask the owner nothing.
+const ASKS_OWNER = new Set([
+  "eth_requestAccounts", "personal_sign", "eth_signTypedData_v4", "eth_sendTransaction", "wallet_switchEthereumChain", "wallet_addEthereumChain",
+]);
+const waitListeners = new Set();
+let asking = 0;
+
+/** `listener(true)` when a wallet app starts being asked, `listener(false)` once nothing is asked of it. */
+export function onWalletWait(listener) {
+  waitListeners.add(listener);
+  return () => waitListeners.delete(listener);
+}
+
+function tellWaiting(now) {
+  for (const listener of waitListeners) {
+    try {
+      listener(now);
+    } catch {
+      // A listener's trouble is its own.
+    }
+  }
+}
+
+function watched(provider) {
+  if (!provider || provider.haloWatched) return provider;
+  return new Proxy(provider, {
+    get(target, prop) {
+      if (prop === "haloWatched") return true;
+      if (prop === "request") {
+        return async (args) => {
+          if (!ASKS_OWNER.has(args && args.method)) return target.request(args);
+          asking += 1;
+          if (asking === 1) tellWaiting(true);
+          try {
+            return await target.request(args);
+          } finally {
+            asking -= 1;
+            if (asking === 0) tellWaiting(false);
+          }
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 export function selectWallet(wallet, provider, appName = null) {
+  if (wallet === REOWN) provider = watched(provider);
   selected = provider;
   if (wallet === REOWN) {
     reownProvider = provider;
@@ -110,7 +167,7 @@ export function selectWallet(wallet, provider, appName = null) {
 export function getProvider() {
   let saved;
   try { saved = sessionStorage.getItem(providerKey); } catch { /* a fresh tab */ }
-  const provider = selected || (saved ? providerFor(saved) : window.ethereum || providerFor("bitget"));
+  const provider = selected || providerFor(saved === REOWN ? REOWN : "bitget");
   if (!provider) throw new WalletError("NO_WALLET");
   if (saved) selected = provider;
   return provider;
@@ -131,10 +188,14 @@ export function savedWallet() {
 export async function readyWallet(reown) {
   if (savedWallet() !== REOWN || reownProvider || !reown) return;
   try {
-    const { resumeReown, reownWalletName } = await import("./reown.js");
+    const { disconnectReown, isBitget, resumeReown, reownWalletName } = await import("./reown.js");
     const provider = await resumeReown(reown);
-    if (provider) selectWallet(REOWN, provider, reownWalletName());
-    else markWalletApp(false); // ended from the app's side
+    const name = provider ? reownWalletName() : null;
+    if (provider && isBitget(name)) selectWallet(REOWN, provider, name);
+    else {
+      if (provider) await disconnectReown(reown); // a wallet app from before this site was Bitget-only
+      markWalletApp(false); // or ended from the app's side
+    }
   } catch {
     // Without it the tab is simply not connected, and the reader connects again.
   }
@@ -147,19 +208,10 @@ export function reownOptions(config) {
 
 export function walletLink(wallet, path) {
   if (path.startsWith("/strategies/continue/") && path.endsWith("/test")) path += `/${wallet}`;
-  if (wallet === "bitget") {
-    const link = new URL("https://bkcode.vip/");
-    link.searchParams.set("action", "dapp");
-    link.searchParams.set("url", location.origin + path);
-    return link.href;
-  }
-  if (wallet === "trust") {
-    const link = new URL("https://link.trustwallet.com/open_url");
-    link.searchParams.set("coin_id", "60"); // Ethereum's coin, which signs for Injective here
-    link.searchParams.set("url", location.origin + path);
-    return link.href;
-  }
-  return `https://link.metamask.io/dapp/${location.host}${path}`;
+  const link = new URL("https://bkcode.vip/");
+  link.searchParams.set("action", "dapp");
+  link.searchParams.set("url", location.origin + path);
+  return link.href;
 }
 
 export function shortAddress(address) {
@@ -191,15 +243,35 @@ export function toWalletError(error, rejectedCode) {
   return new WalletError("WALLET_ERROR", error && error.message ? error.message : undefined, providerDetail(error));
 }
 
+// The chains Injective's own transactions are signed for (onboarding.NETWORKS). A wallet that has
+// never been told of one (the testnet's Sepolia is not in every wallet's list) is offered it once,
+// and asked to move to it if adding it did not.
+const SIGNING_CHAINS = {
+  1: { chainName: "Ethereum", rpcUrls: ["https://ethereum-rpc.publicnode.com"], blockExplorerUrls: ["https://etherscan.io"], nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 } },
+  11155111: { chainName: "Sepolia", rpcUrls: ["https://ethereum-sepolia-rpc.publicnode.com"], blockExplorerUrls: ["https://sepolia.etherscan.io"], nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 } },
+};
+
 export async function ensureEvmChain(evmChainId) {
   const provider = getProvider();
   const target = `0x${evmChainId.toString(16)}`;
-  const current = await provider.request({ method: "eth_chainId" });
-  if (current && parseInt(current, 16) === evmChainId) return;
+  const onTarget = async () => {
+    const current = await provider.request({ method: "eth_chainId" });
+    return Boolean(current) && parseInt(current, 16) === evmChainId;
+  };
+  if (await onTarget()) return;
   try {
     await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: target }] });
   } catch (error) {
-    throw toWalletError(error, "SWITCH_REJECTED");
+    // A no, or a prompt already open, is the answer. Anything else may be a chain the wallet does not
+    // know: wallets do not all answer that with EIP-3085's 4902.
+    const known = SIGNING_CHAINS[evmChainId];
+    if (!known || error?.code === USER_REJECTED || error?.code === REQUEST_PENDING) throw toWalletError(error, "SWITCH_REJECTED");
+    try {
+      await provider.request({ method: "wallet_addEthereumChain", params: [{ chainId: target, ...known }] });
+      if (!(await onTarget())) await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: target }] });
+    } catch (inner) {
+      throw toWalletError(inner, "SWITCH_REJECTED");
+    }
   }
 }
 

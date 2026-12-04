@@ -28,8 +28,9 @@ import { requestedView } from "./chat-navigation.js";
 import { createAgentVoice } from "./agent-voice.js";
 import { GROUPS, applyChoice, edited, everyLabel, fieldsFor, sanitize, stable } from "./tune.js";
 import { WHO, flowSteps } from "./flow.js";
-import { WalletError, connectWallet, ensureEvmChain, getProvider, personalSign, readyWallet, reownOptions, shortAddress, signTypedData, walletAppName } from "./wallet.js";
+import { connectWallet, ensureEvmChain, getProvider, personalSign, readyWallet, reownOptions, shortAddress, signTypedData, useWalletPolicy, walletAppName, WalletError } from "./wallet.js";
 import { chooseWallet } from "./wallet-picker.js";
+import { mountWalletWait } from "./wallet-wait.js";
 import { broadcast, fetchAccount, fetchBankBalance, fetchBaseFee, fetchLatestHeight } from "./lcd.js";
 import { checkReceipt, txReader } from "./receipt.js";
 import { sealMark } from "./seal.js";
@@ -269,6 +270,7 @@ const state = {
   liveBars: {}, // the newest bar the socket sent, by source and length, kept over a slower read of the same bar
   selectedKey: null, // the decision whose halo is showing on the chart
   tuning: {}, // this wallet's own settings by preset id, once it has changed or stored any
+  presetAuto: null, // the preset chosen for the owner (the recommended one), until they or the wallet choose
   tuneKey: "", // what the settings editor last drew
   settingsKey: "",
   demoChat: null, // the example's scripted answers, loaded with the example
@@ -294,9 +296,9 @@ const COPY = {
   NONCE_INVALID: "That request expired. Try again.",
   BAD_SIGNATURE: "That signature does not match this wallet. Connect the right wallet and try again.",
   SESSION_REQUIRED: "You were signed out. Sign in again in step 1.",
-  BALANCE_EMPTY: "Your trading account is empty. Deposit USDC in step 2 first.",
-  OVER_MAX_DEPOSIT: "Your trading account is over the deposit limit. Withdraw the extra to continue.",
-  BELOW_MIN_DEPOSIT: "Your trading account is under the minimum deposit. Add USDC in step 2 to continue.",
+  BALANCE_EMPTY: "Your agent's account is empty. Deposit USDC in step 2 first.",
+  OVER_MAX_DEPOSIT: "Your agent's account is over the deposit limit. Withdraw the extra to continue.",
+  BELOW_MIN_DEPOSIT: "Your agent's account is under the minimum deposit. Add USDC in step 2 to continue.",
   GRANT_MISSING: "Trading access is not active yet. Allow it in step 3, then try again.",
   IN_ROUNDS: "This wallet is in the hourly rounds. Leave them in the round card first: the agent and the rounds never trade one wallet.",
   USERS_FULL: "All wallet slots are full. Check back later.",
@@ -323,8 +325,8 @@ const COPY = {
   NETWORK: "Could not reach the server. Check your connection and try again.",
   AMOUNT_INVALID: "Enter a USDC amount like 50 or 50.5.",
   AMOUNT_ZERO: "Enter an amount above zero.",
-  AMOUNT_OVER: "That would put your trading account over the deposit limit.",
-  AMOUNT_BELOW_MIN: "That would leave your trading account under the minimum deposit.",
+  AMOUNT_OVER: "That would put your agent's account over the deposit limit.",
+  AMOUNT_BELOW_MIN: "That would leave your agent's account under the minimum deposit.",
   CONFIG_REFUSED: "This page refused the server's settings because they look wrong. Nothing was signed. Do not continue. Tell us on Discord.",
   IDENTITY_MISMATCH: "The server answered with a different address than your wallet's. Nothing was signed. Do not continue. Tell us on Discord.",
   CHALLENGE_REFUSED: "The server sent a sign-in request that does not match this site. Nothing was signed. Do not continue. Tell us on Discord.",
@@ -453,6 +455,12 @@ function chosenPreset() {
   return input ? input.value : null;
 }
 
+const RECOMMENDED_PRESET = "trend";
+
+function presetInput(id) {
+  return document.querySelector(`input[name='preset'][value="${CSS.escape(id)}"]`);
+}
+
 /** What the server offers for a preset's settings, or null where it sends none (the example account). */
 function tuningSpec(id = chosenPreset()) {
   const preset = id === null ? null : (state.config.presets || []).find((entry) => entry.id === id);
@@ -519,13 +527,36 @@ function bindBring() {
     // What the trading account still has room for, less what already waits in the wallet: an amount when nothing is lacking.
     room: () => (state.equityRead ? Math.max(0, Number(state.config.max_deposit_usd) - state.balance - (state.walletUsdc || 0)) : 0),
     onLacking: (yes) => stepEl("deposit").classList.toggle("lacks-funds", yes),
+    onSessionEnd: () => sessionEnded(),
     onArrived: async (transfer) => {
       await refreshWalletBalance();
-      const room = Number(state.config.max_deposit_usd) - state.balance;
-      const arrived = Math.floor(Math.min(Number(transfer.amount_out), room) * 100) / 100;
-      if (!$("amount-input").value && arrived > 0) $("amount-input").value = String(arrived);
+      const plan = depositPlan(Number(transfer.amount_out));
+      if (!$("amount-input").value && plan.usd > 0) $("amount-input").value = String(plan.usd);
+      showNote("deposit", plan.note);
     },
   });
+}
+
+/** After a transfer in arrived: how much can go into the trading account now, {usd, note}. What is in
+ * the wallet on Injective counts, not only what arrived (the balance may not show the arrival yet: then
+ * what arrived). `usd` is 0 when even all of it leaves the account under its minimum (`short`) or the
+ * account is full; `note` says why, or what stays in the wallet when the account cannot take it all. */
+function depositPlan(arrived) {
+  const min = Number(state.config.min_deposit_usd);
+  const max = Number(state.config.max_deposit_usd);
+  const cents = (value) => Math.floor(value * 100 + 1e-9) / 100;
+  const held = Math.max(Number(state.walletUsdc) || 0, Number(arrived) || 0);
+  const room = Math.max(0, max - state.balance);
+  if (room < 0.01) return { usd: 0, short: false, note: `Your trading account already holds its ${max} USDC limit, so this stays in your wallet on Injective.` };
+  const usd = cents(Math.min(held, room));
+  if (state.balance + usd < min) {
+    const exact = (value) => `${Number(Math.max(value, 0.000001).toFixed(6))} USDC`; // not rounded to cents: 49.999668 is not 50
+    return { usd: 0, short: true, note: `Your wallet has ${exact(held)} on Injective now, ${exact(min - state.balance - held)} short of the ${min} USDC minimum deposit. Bring a little more, then deposit.` };
+  }
+  if (held - usd >= 0.01) {
+    return { usd, short: false, note: `Your trading account holds up to ${max} USDC, so ${formatUsdc(usd)} can go in now. The other ${formatUsdc(cents(held - usd))} stays in your wallet on Injective.` };
+  }
+  return { usd, short: false, note: "" };
 }
 
 // The chat's card for a transfer in (assistant's propose_bring): the same transfer as the block, and
@@ -533,7 +564,7 @@ function bindBring() {
 function bringCard(wanted) {
   if (!bring || state.demo) return null;
   return createBringCard(bring, wanted, {
-    depositable: (arrived) => Math.floor(Math.min(arrived, Number(state.config.max_deposit_usd) - state.balance) * 100) / 100,
+    depositPlan,
     deposit: async (usd) => {
       try {
         await depositUsd(String(usd));
@@ -1892,7 +1923,7 @@ function renderResult(perf) {
     ? `Since ${shortDate(perf.since_ms)}`
     : sameDay ? `${shortDate(perf.since_ms)}, ${clockTime(perf.since_ms)} to ${clockTime(perf.until_ms)}` : `${shortDate(perf.since_ms)} to ${shortDate(perf.until_ms)}`;
   setText($("result-since"), waiting
-    ? `${period}. It trades only when its rules line up, which can take hours or days.`
+    ? `${period}. It trades only when its rules line up.`
     : `${period}, after all fees, ${tradeCount(perf)}.`);
   // The value now is in the Account value tile (which also says when it could not be read); a
   // stopped run says what it ended with.
@@ -2373,7 +2404,7 @@ function agentSentence(agent) {
     if (missing) return `I'm waiting for the ${CHECK_LABELS[missing.id].label.toLowerCase()} to match your rules.`;
   }
   // When the first check is due is on the status line above: the sentence says only what it does.
-  return agent.last_checked_ms ? `I'm waiting for a ${asset()} signal that fits your rules.` : "I'm waiting for the first strategy check.";
+  return agent.last_checked_ms ? `I'm waiting for a ${asset()} signal that fits your rules.` : "I'm on. I'll take my first look at the market in a moment.";
 }
 
 // ---- The moment card: the trade that just ended, or the agent's first trade, shown once per wallet.
@@ -2413,7 +2444,7 @@ function currentMoment(agent) {
 
 function renderMoment(agent) {
   const card = $("moment");
-  const moment = state.demo && !state.demoLive ? null : currentMoment(agent);
+  const moment = state.demo ? null : currentMoment(agent); // the example opens on Clawbie, not on a past trade
   card.hidden = !moment;
   if (!moment) return;
   if (card.dataset.key === moment.key) return; // drawn already: a poll leaves it be
@@ -2670,6 +2701,10 @@ function renderFunds() {
   const read = state.equityRead && known(state.available);
   const show = connected && (read ? Number(state.available) > 0 : state.revoked || walletExists());
   $("funds").hidden = !show;
+  // During setup the next step is never taking the money out: until the agent has started, the money
+  // is one quiet line under the steps, still a tap away (CSS), unless it has to come out to go on.
+  const quiet = !hasStarted() && !state.revoked && !state.overLimit && !state.withdrawOpen && stepEl("deposit").dataset.state !== "blocked";
+  $("funds").classList.toggle("is-quiet", quiet);
   if (!show) return;
   const available = $("funds-available");
   const last = !read && state.revoked && known(state.lastAvailable);
@@ -2683,8 +2718,9 @@ function renderFunds() {
   $("withdraw-open").hidden = state.withdrawOpen;
   $("withdraw-form").hidden = !state.withdrawOpen;
   $("withdraw-warning").hidden = !positionOpenKnown();
+  $("withdraw-running").hidden = !isRunning();
   $("withdraw-max").hidden = !read;
-  setText($("withdraw-to"), state.eth ? `To your wallet ${shortAddress(state.eth)} on Injective. Only you can sign this.` : "");
+  setText($("withdraw-to"), state.eth ? `To your wallet ${shortAddress(state.eth)}.` : "");
 }
 
 // The account's value now: read live from the chain while the agent runs, else the last balance.
@@ -2750,14 +2786,15 @@ async function checkChain() {
 // Who keeps which promise: Injective holds the grant's limits; our server holds the trading rules.
 function renderGuards() {
   const { config, checked, agent } = state;
-  const show = Boolean(config && checked) && !state.revoked && !state.demo;
+  // Not on the landing or in the setup: folded on the Account page once the agent has started.
+  const show = Boolean(config && checked) && !state.revoked && !state.demo && walletExists() && hasStarted();
   $("guards").hidden = !show;
   if (!show) return;
   const days = Math.round(checked.ttlSeconds / 86400);
   const ends = state.grantExpiresMs ? `It ends by itself on ${formatDate(state.grantExpiresMs)}.` : `It ends by itself ${days} days after you sign it.`;
   const chain = [
     "Our server cannot withdraw or move your funds.",
-    `It can only place and cancel orders on ${config.market.ticker}, for your one trading account.`,
+    `It can only place and cancel orders on ${config.market.ticker}, for your agent's account.`,
     ends,
     "Each trade's stop-loss rests on Injective, so it works even if our server is down.",
   ];
@@ -2772,7 +2809,7 @@ function renderGuards() {
   if (known(risk.daily_loss)) server.push(`Once a day's losses reach ${pct(risk.daily_loss)}, no new trade that day.`);
   if (known(plan.max_drawdown)) server.push(`If the account falls ${pct(plan.max_drawdown)} from its high, it opens no more trades.`);
   if (known(risk.leverage)) server.push(`Positions stay within ${Number(risk.leverage)}× the account.`);
-  server.push("After a loss it rests before the next trade.");
+  if (Number(plan.cooldown_windows) > 0) server.push("After a loss it rests before the next trade.");
   $("guards-chain").replaceChildren(...chain.map((line) => node("li", "", line)));
   $("guards-server").replaceChildren(...server.map((line) => node("li", "", line)));
 }
@@ -2866,7 +2903,6 @@ function renderAgent() {
   $("memory").hidden = !shown;
   $("now").hidden = !shown;
   $("stop-btn").hidden = !running;
-  $("stop-note").hidden = !running || !(agent && agent.position);
   $("start-again-btn").hidden = !shown || running;
   // L5: signed out, the stop that needs no session sits in the sign-in panel, beside the way back in.
   const actions = $("agent-actions");
@@ -2992,6 +3028,12 @@ function render() {
   }
 
   // Step 2
+  $("deposit-held").hidden = !(state.balance > 0);
+  // A chip never offers more than the account still has room for (200 with 150 already in it).
+  const room = Number(config.max_deposit_usd) - (Number(state.balance) || 0);
+  document.querySelectorAll(".amount-chip").forEach((chip) => {
+    chip.hidden = Number(chip.dataset.amount) > room + 1e-9;
+  });
   const fundedEnough = existing || balanceOk();
   if (!state.verified) {
     setStep("deposit", "pending", "Waiting for step 1");
@@ -3002,7 +3044,7 @@ function render() {
   } else if (state.balance > 0) {
     setStep("deposit", "active", `Below the ${config.min_deposit_usd} USDC minimum`);
   } else {
-    setStep("deposit", "active", "Trading account is empty");
+    setStep("deposit", "active", "Nothing moved yet");
   }
 
   // Step 3
@@ -3029,9 +3071,19 @@ function render() {
   } else {
     setStep("strategy", "pending", "Waiting for the steps above");
   }
-  if (state.agent && state.agent.preset && !chosenPreset()) {
-    const previous = document.querySelector(`input[name='preset'][value="${CSS.escape(state.agent.preset)}"]`);
-    if (previous) previous.checked = true;
+  // A preset is always chosen, so Start is never grey for want of one: this wallet's own from before,
+  // else the recommended one. A choice made here only for that gives way to the wallet's own once read.
+  const previous = state.agent && state.agent.preset ? presetInput(state.agent.preset) : null;
+  const auto = state.presetAuto !== null && state.presetAuto === chosenPreset();
+  if (previous && (!chosenPreset() || auto)) {
+    previous.checked = true;
+    state.presetAuto = null;
+  } else if (!chosenPreset()) {
+    const pick = presetInput(RECOMMENDED_PRESET) || document.querySelector("input[name='preset']");
+    if (pick) {
+      pick.checked = true;
+      state.presetAuto = pick.value;
+    }
   }
   seedTuning();
   syncStart();
@@ -3040,13 +3092,13 @@ function render() {
   renderMarket();
   renderFunds();
   renderGuards();
-  $("wallet-chip").hidden = !connected;
+  $("wallet-chip").hidden = !connected || state.demo; // the example has no wallet: its chip says "Example"
   if (connected) setText($("wallet-chip"), shortAddress(state.eth));
 
   // Access
   $("manage").hidden = !(existing || state.revoked || state.chainRevokeOffer);
   const manageNote = state.revoked
-    ? `Access revoked${state.revokedMs ? ` at ${clockTime(state.revokedMs)}` : ""}. The agent can no longer trade for this wallet. Your money stays in your trading account until you withdraw it.`
+    ? `Access revoked${state.revokedMs ? ` at ${clockTime(state.revokedMs)}` : ""}. The agent can no longer trade for this wallet. Your money stays in your agent's account until you withdraw it.`
     : existing
       ? ""
       : "We cannot check this wallet right now. You can still remove trading access on Injective.";
@@ -3114,6 +3166,7 @@ async function refreshStatus() {
   state.grantOk = status.grant_ok;
   state.grantExpiresMs = status.grant_expires_ms;
   state.available = status.available_usd;
+  state.voiceAllowed = status.voice !== false; // HALO_VOICE_WALLETS: the team's wallets hear and speak with the agents
   state.equityRead = true;
   $("sub-usdc").textContent = formatUsdc(status.balance_usd);
   render();
@@ -3402,14 +3455,19 @@ async function onConnect() {
   const id = strategyFromQuery(location.search);
   if (!await chooseWallet(id ? `/?strategy=${id}` : "/")) return;
   setBusy(true);
+  let connected = false;
   try {
     const eth = await connectWallet();
     adoptAddress(eth);
+    connected = true;
   } catch (error) {
     showError("connect", message(error, COPY.WALLET_ERROR), undefined, error);
   } finally {
     setBusy(false);
   }
+  // One tap: the sign-in request goes to the wallet as soon as it connects. "Sign in with wallet"
+  // stays for a wallet that turned it down, or a page that came back connected but signed out.
+  if (connected && !state.verified) await onProve();
 }
 
 async function signIn() {
@@ -3445,6 +3503,7 @@ async function readRevokedPosition() {
 async function onProve() {
   showError("connect", "");
   setBusy(true);
+  setText($("prove-btn"), "Waiting for your wallet…");
   try {
     await signIn();
     showError($("agent"), "");
@@ -3463,6 +3522,7 @@ async function onProve() {
       showChainRevoke(false);
     }
   } finally {
+    setText($("prove-btn"), "Sign in with wallet");
     setBusy(false);
   }
 }
@@ -3589,8 +3649,9 @@ async function depositUsd(raw) {
   }
 }
 
-function withdrawAmount() {
-  const base = toBaseUnits($("withdraw-amount").value, USDC_DECIMALS);
+// An amount to withdraw in base units, checked against what can be taken out now.
+function withdrawBase(raw) {
+  const base = toBaseUnits(raw, USDC_DECIMALS);
   if (base === null) throw new WalletError("AMOUNT_INVALID");
   if (base === 0n) throw new WalletError("AMOUNT_ZERO");
   if (state.equityRead && known(state.available) && base > toBaseUnits(sixDecimals(state.available), USDC_DECIMALS)) throw new WalletError("WITHDRAW_OVER");
@@ -3614,21 +3675,82 @@ function fillWithdrawMax() {
   $("withdraw-amount").value = sixDecimals(state.available);
 }
 
-// Signed by the owner's wallet and broadcast straight to the chain. Our server sees none of it.
-function showWithdrawn(sent, txHash) {
-  const done = $("withdraw-done");
-  done.hidden = false;
-  setText($("withdraw-note"), `Sent ${money(Number(sent))} to your wallet.`);
-  const text = $("withdraw-done-text");
-  text.replaceChildren(`It goes to ${shortAddress(state.eth)} on Injective and shows there in a few seconds. `);
+// From the trading account to this wallet on Injective, signed by the wallet and broadcast straight to
+// the chain. The sender, the subaccount and so where it goes come from this wallet, worked out here: no
+// server value reaches them, the chat's card included. Resolves with what was sent once it is in a block.
+async function withdrawUsd(raw) {
+  const base = withdrawBase(raw);
+  const msg = buildWithdrawMsg({
+    injAddress: state.inj,
+    subaccountId: state.sub,
+    denom: state.config.market.quote_denom,
+    amount: base.toString(),
+  });
+  const tx = await sendTx(msg, GAS_WITHDRAW);
+  return { sent: Number(fromBaseUnits(base, USDC_DECIMALS)), txHash: tx && tx.txHash };
+}
+
+// After a withdrawal: the account read again until it shows less, and the wallet's own balance.
+async function afterWithdraw(before) {
+  // A start refused for holding too much: with the excess out, Start is the main step again.
+  if (state.overLimit) {
+    showError("strategy", "");
+    showStartWithdraw(null);
+  }
+  render();
+  await pollStatus(() => Number(state.available) < before);
+  await refreshWalletBalance();
+}
+
+// What happened and where it went: what was sent, the transaction, the wallet's balance on Injective
+// once read, and the address an exchange asks for when the owner moves it on from there.
+function withdrawnNote(sent, txHash) {
+  const box = node("div", "withdrawn");
+  const title = node("p", "withdraw-done-title", `Sent ${money(sent)} to your wallet.`);
+  const where = node("p", "withdraw-done-text", `It goes to ${shortAddress(state.eth)} on Injective and shows there in a few seconds. `);
   const url = explorerUrl(txHash);
   if (url) {
     const link = node("a", "", "View on Injective");
     link.href = url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    text.append(link);
+    where.append(link);
   }
+  const held = node("p", "withdraw-done-text withdraw-held");
+  held.hidden = true;
+  const next = node("p", "withdraw-done-text withdraw-next", "To send it on to an exchange, pick the Injective network there and use this address: ");
+  const address = node("code", "withdraw-address", state.inj || "");
+  next.append(address);
+  if (navigator.clipboard && state.inj) {
+    const copy = node("button", "inline withdraw-copy", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(state.inj);
+        setText(copy, "Copied");
+      } catch {
+        setText(copy, "Could not copy");
+      }
+    });
+    next.append(" ", copy);
+  }
+  box.append(title, where, held, next);
+  return {
+    box,
+    // The wallet's USDC on Injective, once read after the withdrawal: left out when it could not be.
+    held: () => {
+      held.hidden = !known(state.walletUsdc);
+      if (!held.hidden) setText(held, `Your wallet now holds ${money(state.walletUsdc)} on Injective.`);
+    },
+  };
+}
+
+function showWithdrawn(sent, txHash) {
+  const done = $("withdraw-done");
+  const note = withdrawnNote(sent, txHash);
+  done.replaceChildren(note.box);
+  done.hidden = false;
+  return note;
 }
 
 async function onWithdraw() {
@@ -3637,33 +3759,101 @@ async function onWithdraw() {
   setBusy(true);
   try {
     const before = Number(state.available);
-    // The sender and subaccount come from this wallet, worked out here. No server value reaches them.
-    const msg = buildWithdrawMsg({
-      injAddress: state.inj,
-      subaccountId: state.sub,
-      denom: state.config.market.quote_denom,
-      amount: withdrawAmount().toString(),
-    });
-    const sent = Number($("withdraw-amount").value.trim()); // what the owner typed, in USDC (the message carries base units)
-    const tx = await sendTx(msg, GAS_WITHDRAW);
+    const { sent, txHash } = await withdrawUsd($("withdraw-amount").value);
     $("withdraw-amount").value = "";
     // Said where it stays: the form folds, and what was sent, where to and its transaction remain.
     state.withdrawOpen = false;
-    showWithdrawn(sent, tx && tx.txHash);
-    // A start refused for holding too much: with the excess out, Start is the main step again.
-    if (state.overLimit) {
-      showError("strategy", "");
-      showStartWithdraw(null);
-    }
-    render();
-    await pollStatus(() => Number(state.available) < before);
-    await refreshWalletBalance();
+    const note = showWithdrawn(sent, txHash);
+    await afterWithdraw(before);
+    note.held();
   } catch (error) {
     showError($("funds"), txMessage(error), undefined, error);
   } finally {
     setBusy(false);
     render();
   }
+}
+
+// The chat's card for a withdrawal (the assistant's propose_withdraw): the amount it named, or all that
+// can be taken out now, in a field the owner can change. Signed like the Withdraw button's, and it goes
+// to this wallet only: the card carries an amount, never an address.
+function withdrawCard(wanted) {
+  if (state.demo || !state.inj || !state.sub) return null;
+  const card = node("section", "bring-card withdraw-card");
+  card.setAttribute("aria-label", "Withdrawal to your wallet");
+  const title = node("h3", "bring-card-title", "Withdraw to your wallet");
+  const to = node("p", "bring-card-note", `To your wallet ${shortAddress(state.eth)}.`);
+  const caution = node("p", "bring-card-note withdraw-card-caution");
+  const field = node("div", "field");
+  const id = `withdraw-card-${Math.random().toString(36).slice(2, 8)}`;
+  const label = node("label", "", "Amount");
+  label.htmlFor = id;
+  const suffix = node("div", "field-suffix");
+  const input = node("input");
+  input.id = id;
+  input.type = "text";
+  input.inputMode = "decimal";
+  input.autocomplete = "off";
+  const max = node("button", "", "Max");
+  max.type = "button";
+  suffix.append(input, max);
+  field.append(label, suffix);
+  const failure = node("p", "bring-card-error");
+  failure.setAttribute("role", "alert");
+  failure.hidden = true;
+  const actions = node("div", "proposal-actions");
+  const sign = node("button", "primary", "Sign withdrawal");
+  sign.type = "button";
+  actions.append(sign);
+  const result = node("div", "withdraw-card-result");
+  result.setAttribute("role", "status");
+  card.append(title, to, caution, field, failure, actions, result);
+
+  const all = () => (state.equityRead && known(state.available) ? sixDecimals(state.available) : "");
+  input.value = wanted && wanted.usd && Number(wanted.usd) > 0 ? String(Number(wanted.usd)) : all(); // "12", as typed
+  const paint = () => {
+    // Said only when it limits what can go now: an open trade holds part of the money.
+    const free = all();
+    const line = positionOpenKnown() ? (free ? `A trade is open, so up to ${money(free)} is free now.` : "A trade is open. Its money is free once it closes.") : "";
+    caution.hidden = !line;
+    setText(caution, line);
+    max.hidden = !all();
+  };
+  paint();
+  max.addEventListener("click", () => {
+    failure.hidden = true;
+    input.value = all();
+  });
+  input.addEventListener("input", () => {
+    failure.hidden = true;
+  });
+  sign.addEventListener("click", async () => {
+    failure.hidden = true;
+    sign.disabled = true;
+    setText(sign, "Waiting for your wallet");
+    setBusy(true);
+    try {
+      const before = Number(state.available);
+      const { sent, txHash } = await withdrawUsd(input.value);
+      const note = withdrawnNote(sent, txHash);
+      field.hidden = true;
+      actions.hidden = true;
+      caution.hidden = true;
+      result.replaceChildren(note.box);
+      await afterWithdraw(before);
+      note.held();
+    } catch (error) {
+      failure.hidden = false;
+      setText(failure, txMessage(error));
+      sign.disabled = false;
+      setText(sign, "Sign withdrawal");
+      paint();
+    } finally {
+      setBusy(false);
+      render();
+    }
+  });
+  return card;
 }
 
 function txMessage(error) {
@@ -3734,18 +3924,22 @@ async function onStart() {
       render();
     }
     const { preset, tuning, signature } = await signResume();
+    const wasRunning = isRunning(); // a change of settings on a running agent is not a start
     const result = await api.resume(state.eth, signature, preset, tuning);
     state.userStatus = result.status;
     state.setupOpen = null;
     await refreshAgent();
     $("agent-status").focus();
+    // The moment it starts, the agent says so on the chat button's bubble. Its first look at the market
+    // runs straight away on the server (wake_reason "first"). The chat keeps only what the server said.
+    if (!wasRunning && result.status === "active") agentVoice?.hello("I'm on! I'll take my first look at the market in a moment.");
   } catch (error) {
     if (isSessionEnd(error)) {
       sessionEnded(); // Step 4 folds away with the session, so the message goes where the action is.
       showError("connect", COPY.SESSION_REQUIRED);
     } else {
       const over = overLimit(error);
-      showError("strategy", over ? `Your trading account holds ${money(over.balance)}. The agent can start with up to ${money(over.limit)}. Withdraw ${money(over.excess)} to continue.` : actionMessage(error), over ? "caution" : undefined);
+      showError("strategy", over ? `Your agent's account holds ${money(over.balance)}. The agent can start with up to ${money(over.limit)}. Withdraw ${money(over.excess)} to continue.` : actionMessage(error), over ? "caution" : undefined);
       showStartWithdraw(over);
     }
   } finally {
@@ -3792,7 +3986,7 @@ async function readIncoming() {
   const id = strategyFromQuery(window.location.search);
   const trial = new URLSearchParams(location.search).get("trial");
   if (trial) {
-    state.incoming = (state.config.network === "testnet" && readTrial(trial, state.config.presets)) || { failed: "draft" };
+    state.incoming = readTrial(trial, state.config.presets) || { failed: "draft" };
   } else {
     if (!id) return;
     try {
@@ -3826,6 +4020,7 @@ function loadIncoming() {
   const input = document.querySelector(`input[name='preset'][value="${CSS.escape(incoming.preset)}"]`);
   if (!tuning || !input) return;
   input.checked = true;
+  state.presetAuto = null;
   state.tuning[incoming.preset] = tuning;
   state.incomingLoaded = own ? "own" : "default";
   state.tuneKey = "";
@@ -4040,6 +4235,7 @@ function bindChat() {
     history: () => api.chatHistory(state.eth, state.session),
     apply: applyProposal,
     bringCard,
+    withdrawCard,
     explain: chatError,
     ended: chatSessionEnded,
     spoke: (body, el) => agentVoice?.spoke(body, el),
@@ -4048,10 +4244,14 @@ function bindChat() {
     closed: () => agentVoice?.closed(),
     asking: () => agentVoice?.asking(),
     emptyText: () => agentVoice?.intro() ?? null,
+    conversation: (count) => agentVoice?.conversation(count),
+    holding: () => Boolean(state.agent && state.agent.position),
   });
   agentVoice = createAgentVoice({
     request: call,
     session: () => (state.session && state.eth && !state.demo ? { eth: state.eth, session: state.session } : null),
+    // The signed-in wallet even on the example account: with HALO_VOICE_WALLETS only the team's hear and speak there.
+    who: () => (state.session && state.eth ? { eth_address: state.eth, session: state.session } : null),
     demo: () => state.demo,
     heard: (text) => chat.submit(text),
     busy: () => state.busy,
@@ -4423,9 +4623,10 @@ async function onRevokeChain() {
 
 function renderConfig() {
   const { config, checked } = state;
-  const isTest = config.network !== "mainnet";
-  $("network-note").textContent = isTest ? "Test network" : "Injective";
-  $("network-note").dataset.net = isTest ? "testnet" : "mainnet";
+  // The example is no network at all: it says "Example", never "Test network", on every site.
+  const isTest = config.network !== "mainnet" && !state.demo;
+  $("network-note").textContent = state.demo ? "Example" : isTest ? "Test network" : "Injective mainnet";
+  $("network-note").dataset.net = state.demo ? "example" : isTest ? "testnet" : "mainnet";
   $("network-note").hidden = false;
   $("testnet-note").hidden = !isTest;
   const ticker = config.market.ticker;
@@ -4461,6 +4662,7 @@ function renderAmountChips() {
   $("amount-chips").replaceChildren(...amounts.map((value) => {
     const chip = node("button", "amount-chip", `${value} USDC`);
     chip.type = "button";
+    chip.dataset.amount = String(value);
     chip.addEventListener("click", () => {
       $("amount-input").value = String(value);
       showError("deposit", "");
@@ -4481,6 +4683,7 @@ function renderPresets() {
     const name = document.createElement("span");
     name.className = "preset-name";
     name.textContent = preset.name;
+    if (preset.id === RECOMMENDED_PRESET) name.append(" ", node("span", "preset-tag", "Recommended"));
     const summary = document.createElement("span");
     summary.className = "preset-summary";
     summary.textContent = preset.summary;
@@ -4527,11 +4730,20 @@ function bindEvents() {
     });
   });
   $("connect-btn").addEventListener("click", onConnect);
+  // The landing's one main button: to step 1, and the wallet's chooser straight away.
+  $("hero-start").addEventListener("click", () => {
+    stepEl("connect").scrollIntoView({ block: "center", behavior: "smooth" });
+    const connect = $("connect-btn");
+    if (!state.eth && !connect.hidden && !connect.disabled) onConnect();
+  });
   $("prove-btn").addEventListener("click", onProve);
   $("amount-input").addEventListener("input", () => showError("deposit", ""));
   $("deposit-btn").addEventListener("click", onDeposit);
   $("grant-btn").addEventListener("click", onGrant);
-  $("presets").addEventListener("change", syncStart);
+  $("presets").addEventListener("change", () => {
+    state.presetAuto = null; // the owner's own choice: kept over the wallet's earlier one
+    syncStart();
+  });
   $("tune-fields").addEventListener("change", onTune);
   $("tune-reset").addEventListener("click", resetTune);
   $("start-btn").addEventListener("click", onStart);
@@ -4739,6 +4951,8 @@ async function init() {
   }
   try {
     state.config = await getConfig();
+    useWalletPolicy(state.config); // before a tab connected before looks for its wallet
+    mountWalletWait();
   } catch (error) {
     refusePage(message(error, "The server is not available right now. Reload this page in a minute."));
     return;
@@ -4774,6 +4988,10 @@ function mountRounds() {
       userStatus: state.userStatus,
       // Ready to join: the wallet is on the server already, or its deposit and trading access are done.
       ready: state.userStatus === "paused" || (balanceOk() && state.grantOk),
+      voice: state.session ? state.voiceAllowed === true : false,
+      markNow: () => marketNow(), // the price on screen now: Battle Mio's live score
+
+      who: state.session && state.eth ? { eth_address: state.eth, session: state.session } : null,
     }),
     sign: async (action) => {
       const info = await challengeFor(action);

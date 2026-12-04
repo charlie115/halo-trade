@@ -167,6 +167,10 @@ def _check_rounds(settings: Settings) -> None:
         raise ConfigError("HALO_ROUNDS_DAILY_LOSS must be above 0 and at most 1")
     if settings.rounds_seats < 1 or settings.rounds_max_members < 1:
         raise ConfigError("HALO_ROUNDS_SEATS and HALO_ROUNDS_MAX_MEMBERS must be at least 1")
+    if settings.voice_user_daily_chars < 0 or settings.voice_user_daily_hears < 0:
+        raise ConfigError("HALO_VOICE_USER_DAILY_CHARS and HALO_VOICE_USER_DAILY_HEARS cannot be negative")
+    if settings.rounds_talk_daily_calls < 0 or settings.rounds_voice_daily_chars < 0:
+        raise ConfigError("HALO_ROUNDS_TALK_DAILY_CALLS and HALO_ROUNDS_VOICE_DAILY_CHARS cannot be negative")
 
 
 def validate_settings(settings: Settings) -> None:
@@ -176,6 +180,7 @@ def validate_settings(settings: Settings) -> None:
     check_llm_base_url(settings.llm_base_url)
     parse_trusted_proxies(settings.trusted_proxy)
     invited = parse_allowed_wallets(settings.allowed_wallets)
+    parse_allowed_wallets(settings.voice_wallets)  # the same format: a wrong address is refused at start
     _check_limits(settings)
     if os.environ.get("HALO_DESK_ENABLED", "1") not in ("0", "1"):
         raise ConfigError("HALO_DESK_ENABLED must be 0 or 1")
@@ -212,8 +217,8 @@ def validate_settings(settings: Settings) -> None:
             raise ConfigError("HALO_BRIDGE_LIFI_MIN_USD must be between HALO_BRIDGE_MIN_USD and HALO_BRIDGE_MAX_USD")
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,23}", settings.bridge_lifi_integrator):
             raise ConfigError("HALO_BRIDGE_LIFI_INTEGRATOR must be 1 to 23 letters, digits, dots, dashes or underscores")
-        if not 1 <= settings.bridge_wallet_daily <= 100:
-            raise ConfigError("HALO_BRIDGE_WALLET_DAILY must be 1 to 100")
+        if not 0 <= settings.bridge_wallet_daily <= 1000:
+            raise ConfigError("HALO_BRIDGE_WALLET_DAILY must be 0 (no limit) to 1000")
         if settings.bridge_debridge_referral and not re.fullmatch(r"[0-9]{1,10}", settings.bridge_debridge_referral):
             raise ConfigError("HALO_BRIDGE_DEBRIDGE_REFERRAL must be the referral code's number")
         for name, value in os.environ.items():

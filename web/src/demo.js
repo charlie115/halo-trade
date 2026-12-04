@@ -421,6 +421,9 @@ export function demoData(now, market = null) {
     ["funding", true, side === "long" ? 0.8 : -0.3],
   ]);
   const setupFor = (side, ready = true) => ({ side, ready, checks: lined(side), stop_atr: 2, take_profit_atr: 3, exit_signal: false });
+  // A hold's checklist follows the trend it reports: a short held in a downtrend shows "1h trend down".
+  const flatSetup = { side: null, ready: false, checks: checks([["trend", false, "flat"], ["higher_timeframe", null, null], ["event_risk", true, "none"], ["fomc", true, 142], ["funding", true, 0.4]]), stop_atr: null, take_profit_atr: null, exit_signal: null };
+  const holdSetup = (trend) => (trend === "flat" ? flatSetup : setupFor(trend === "down" ? "short" : "long", false));
   const held = (hours, reason, trend = "up", created = at(hours)) => ({
     created_ms: created,
     outcome: "hold",
@@ -428,7 +431,7 @@ export function demoData(now, market = null) {
     reason,
     code: null,
     trigger: "schedule",
-    snapshot: { seen: seen(hoursAgo(hours), { trend }), chose: { action: "hold" }, server: {}, market: MARKET_THEN, setup: setupFor("long", false) },
+    snapshot: { seen: seen(hoursAgo(hours), { trend }), chose: { action: "hold" }, server: {}, market: MARKET_THEN, setup: holdSetup(trend) },
   });
   const opened = (trade, row) => ({
     created_ms: trade.opened_ms,

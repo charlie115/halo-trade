@@ -45,6 +45,8 @@ MEANINGS: dict[str, tuple[str, str]] = {
     "chain_throttled": ("Injective 노드가 요청을 제한함", "계속되면 HALO_CHAIN_RPS와 노드 상태 확인"),
     "chain_stream_down": ("체인 스트림이 10분 넘게 끊김", "거래·감시는 계속됨(모든 조회를 직접 함). 조회가 늘어 노드 제한에 걸릴 수 있음. HALO_CHAIN_STREAM_GRPC와 노드 상태 확인"),
     "inflow_check": ("다른 체인에서 가져오던 USDC가 확인되지 않음", "돈은 사용자 지갑이나 경로 서비스에 있음(우리가 맡은 적 없음). RUNBOOK의 가져오기 항목대로 양쪽 거래 기록 확인 후 사용자에게 안내"),
+    "inflow_unseen": ("가져오기 거래를 출발 체인에서 30분 넘게 못 찾음(교체 거래도 없음)", "지갑이 거래를 취소했으면 돈은 지갑에 그대로임. 출발 체인 탐색기에서 이 지갑이 그 시각 경로 계약으로 보낸 거래가 있는지 확인. 있으면 RUNBOOK의 가져오기 항목대로 처리"),
+    "bridge_lifi_limited": ("LI.FI가 너무 자주 물었다며 견적을 거절함(10분 쉼)", "그동안 LI.FI 경로(빠른 길·USDT·ETH)는 '잠시 뒤 다시'로 보임. key=no면 portal.li.fi에서 무료 키를 받아 HALO_BRIDGE_LIFI_KEY에 넣을 것"),
     "telegram_notice_dropped": ("사용자에게 보낼 텔레그램 알림을 버림", "봇과 텔레그램 상태 확인"),
 }
 MARKS = {"critical": "\U0001F534", "warning": "\U0001F7E1", "warn": "\U0001F7E1"}

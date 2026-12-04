@@ -34,6 +34,9 @@ class Risk:
     max_equity_usd: Decimal = field(default_factory=lambda: _dec("HALO_MAX_EQUITY_USD", "400"))
     max_deposit_usd: Decimal = field(default_factory=lambda: _dec("HALO_MAX_DEPOSIT_USD", "200"))
     min_deposit_usd: Decimal = field(default_factory=lambda: _dec("HALO_MIN_DEPOSIT_USD", "50"))
+    # Checks the agent sits out after a losing exit. 0: it may enter at its next check (TEST since
+    # 2026-12-04, for the hackathon's trading volume; the page then says nothing of a rest). One entry
+    # per check (window) stays whatever this is: the whole money path keys an entry by its window.
     cooldown_windows: int = field(default_factory=lambda: _int("HALO_COOLDOWN_WINDOWS", 2))
 
 
@@ -57,6 +60,10 @@ class Settings:
     # wallet. Required on mainnet (startup.py). A wallet taken off the list can still sign in to stop,
     # close and revoke; it cannot start again.
     allowed_wallets: str = field(default_factory=lambda: os.environ.get("HALO_ALLOWED_WALLETS", ""))
+    # The wallets that hear and speak with the agents (comma-separated 0x addresses, as above): the
+    # team's, for demonstrations. Set, every other wallet and every visitor gets the agents in writing
+    # only, the voice controls hidden. Empty: every owner may use the voice, as before.
+    voice_wallets: str = field(default_factory=lambda: os.environ.get("HALO_VOICE_WALLETS", ""))
     tx_timeout_blocks: int = field(default_factory=lambda: _int("HALO_TX_TIMEOUT_BLOCKS", 20))
     watch_interval_s: int = field(default_factory=lambda: _int("HALO_WATCH_INTERVAL_S", 5))  # wallets with a position or an unfinished order
     watch_flat_interval_s: int = field(default_factory=lambda: _int("HALO_WATCH_FLAT_INTERVAL_S", 60))  # everyone else; 0 means every tick
@@ -143,6 +150,10 @@ class Settings:
     voice_daily_chars: int = field(default_factory=lambda: _int("HALO_VOICE_DAILY_CHARS", 20000))  # all speech, UTC day
     voice_per_min: int = field(default_factory=lambda: _int("HALO_VOICE_PER_MIN", 12))  # lines per client per minute
     voice_daily_hears: int = field(default_factory=lambda: _int("HALO_VOICE_DAILY_HEARS", 400))  # spoken questions turned to text, all owners, UTC day
+    # Each wallet's own share of those, so a few owners cannot spend everyone's day: what its agent says
+    # aloud (chat replies and its announcements) and how many questions it may ask aloud, UTC day.
+    voice_user_daily_chars: int = field(default_factory=lambda: _int("HALO_VOICE_USER_DAILY_CHARS", 2000))
+    voice_user_daily_hears: int = field(default_factory=lambda: _int("HALO_VOICE_USER_DAILY_HEARS", 20))
     # The example account (/demo) asks aloud and answers aloud, signed in or not. Off by default; its own caps.
     demo_voice: bool = field(default_factory=lambda: os.environ.get("HALO_DEMO_VOICE", "") == "on")
     demo_voice_daily_chars: int = field(default_factory=lambda: _int("HALO_DEMO_VOICE_DAILY_CHARS", 10000))  # UTC day
@@ -152,14 +163,17 @@ class Settings:
     # The network fee of the owner's own transactions (deposit, grant, revoke, withdrawal) paid by the
     # grantee through Injective's fee delegation (gas.py). HALO_PAY_USER_GAS=on offers it.
     pay_user_gas: bool = field(default_factory=lambda: os.environ.get("HALO_PAY_USER_GAS", "") == "on")
-    pay_user_gas_daily: int = field(default_factory=lambda: _int("HALO_PAY_USER_GAS_DAILY", 12))  # per wallet, UTC day
-    pay_user_gas_global_daily: int = field(default_factory=lambda: _int("HALO_PAY_USER_GAS_GLOBAL_DAILY", 2000))  # every wallet together
+    pay_user_gas_daily: int = field(default_factory=lambda: _int("HALO_PAY_USER_GAS_DAILY", 100))  # per wallet, UTC day
+    pay_user_gas_global_daily: int = field(default_factory=lambda: _int("HALO_PAY_USER_GAS_GLOBAL_DAILY", 20000))  # every wallet together
     bridge_on: bool = field(default_factory=lambda: os.environ.get("HALO_BRIDGE", "") == "on")
     bridge_min_usd: Decimal = field(default_factory=lambda: _dec("HALO_BRIDGE_MIN_USD", "5"))
-    bridge_max_usd: Decimal = field(default_factory=lambda: _dec("HALO_BRIDGE_MAX_USD", "250"))
+    # Up to the most a route takes in one transfer: what is brought beyond the trading account's room
+    # stays in the owner's wallet on Injective, theirs to trade on Helix or anywhere (2026-12-04: the
+    # hackathon counts what comes into Injective, so nothing here holds it back).
+    bridge_max_usd: Decimal = field(default_factory=lambda: _dec("HALO_BRIDGE_MAX_USD", "10000"))
     # deBridge takes a flat fee in the source chain's coin (0.005 BNB) on top of its share, so a small transfer loses most to it.
     bridge_debridge_min_usd: Decimal = field(default_factory=lambda: _dec("HALO_BRIDGE_DEBRIDGE_MIN_USD", "50"))
-    bridge_wallet_daily: int = field(default_factory=lambda: _int("HALO_BRIDGE_WALLET_DAILY", 6))  # transfers one wallet may send, UTC day
+    bridge_wallet_daily: int = field(default_factory=lambda: _int("HALO_BRIDGE_WALLET_DAILY", 0))  # transfers one wallet may send, UTC day; 0 = no limit
     # Our referral code at deBridge: written into each order on chain, so the orders that came through
     # this site can be told apart by anyone. Empty: orders carry none.
     bridge_debridge_referral: str = field(default_factory=lambda: os.environ.get("HALO_BRIDGE_DEBRIDGE_REFERRAL", ""))
@@ -175,6 +189,11 @@ class Settings:
     # project's id from Reown's dashboard. It is public, sent to every page. Empty: that way of
     # connecting is not offered and the page's security policy names none of Reown's addresses.
     reown_project_id: str = field(default_factory=lambda: os.environ.get("HALO_REOWN_PROJECT_ID", ""))
+    # Bitget Wallet's browser extension on a computer. Off (the default, the team's decision of 12-04:
+    # the extension does not work with the Bitget Wallet app): with a Reown project a computer connects
+    # only by scanning the QR code with the Bitget Wallet app. Phones keep the app's own browser either
+    # way, and with no Reown project the extension stays, being then the only way in.
+    wallet_extension: bool = field(default_factory=lambda: os.environ.get("HALO_WALLET_EXTENSION", "") == "on")
     characters_dir: str = field(default_factory=lambda: os.environ.get("HALO_CHARACTERS_DIR", ""))  # empty: the repository's characters/
     # A folder holding Live2D's Cubism Core and Web Framework (vendor/live2dcubismcore@6.0.1/,
     # vendor/cubism-framework@5-r.5/), served at /vendor/. Empty: no Live2D player. Live2D's files are
@@ -193,6 +212,12 @@ class Settings:
     rounds_from: str = field(default_factory=lambda: os.environ.get("HALO_ROUNDS_FROM", ""))
     # Hours with no round, comma-separated "2026-12-09T18,2026-12-09T19" (UTC): a scheduled news release.
     rounds_skip: str = field(default_factory=lambda: os.environ.get("HALO_ROUNDS_SKIP", ""))
+    # The characters' debate (docs/ROUNDS.md "The debate"): with the model configured, Mio reads the
+    # market and makes the call, Lobi argues the other side, and both talk the round through. Calls are
+    # per round, never per wallet. HALO_ROUNDS_TALK=off, no model, or a failed call: fixed lines.
+    rounds_talk: bool = field(default_factory=lambda: os.environ.get("HALO_ROUNDS_TALK", "on") != "off")
+    rounds_talk_daily_calls: int = field(default_factory=lambda: _int("HALO_ROUNDS_TALK_DAILY_CALLS", 200))  # about 5 a round
+    rounds_voice_daily_chars: int = field(default_factory=lambda: _int("HALO_ROUNDS_VOICE_DAILY_CHARS", 30000))  # the lines spoken aloud, UTC day
     risk: Risk = field(default_factory=Risk)
 
     @property

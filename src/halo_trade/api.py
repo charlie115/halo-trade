@@ -39,7 +39,7 @@ from .watcher import Watcher
 
 logger = logging.getLogger(__name__)
 
-OPTIONAL_ROUTERS = ("halo_trade.onboarding", "halo_trade.stats", "halo_trade.public_record", "halo_trade.strategy_pages", "halo_trade.studio", "halo_trade.bridge", "halo_trade.gas", "halo_trade.telegram", "halo_trade.lab.web", "halo_trade.voice", "halo_trade.rounds_api")
+OPTIONAL_ROUTERS = ("halo_trade.onboarding", "halo_trade.stats", "halo_trade.public_record", "halo_trade.strategy_pages", "halo_trade.studio", "halo_trade.bridge", "halo_trade.gas", "halo_trade.telegram", "halo_trade.lab.web", "halo_trade.voice", "halo_trade.rounds_api", "halo_trade.ops_web")
 _UNKNOWN_ON_FAILURE = frozenset({"/v1/submit", "/v1/close", "/onboard/agent/close"})
 MAX_BODY_BYTES = 16 * 1024  # every legitimate request is far under this
 # A 4096-character message is up to twelve bytes per character once JSON escapes it, and an update

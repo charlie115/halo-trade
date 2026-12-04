@@ -1,0 +1,108 @@
+/* The operations page, on app.css's tokens and the lab's working-tool layout (lab.css). Read on a
+   wide screen first, still whole at 390 px: wide tables scroll inside their own box, never the page.
+   Amber is near a cap (80 %), red at it or past a hard threshold. No inline styles: bars are SVG. */
+
+.ops .lab-nav.ops-nav { gap: 0.875rem; }
+.ops-app { gap: 0.875rem; }
+.ops-head { align-items: baseline; }
+.ops-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+
+/* Tones: text, figure edges, bars. */
+.ops .tone-amber { color: var(--note-ink); }
+.ops .tone-red { color: var(--loss); }
+.ops .tone-unknown { color: var(--ink-3); }
+
+/* Figures: tiles that wrap, each with its own edge so a short last row leaves no line-coloured gap. */
+.ops .ops-strip, .ops .ops-figs {
+  grid-template-columns: repeat(auto-fill, minmax(9.25rem, 1fr));
+  gap: 0.5rem;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.ops .ops-strip { grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); } /* eight in a row at 1280 px */
+.ops .ops-fig { border: 1px solid var(--line); border-radius: 10px; }
+.ops .ops-strip .ops-fig { background: var(--paper); box-shadow: var(--card-shine); }
+.ops .ops-fig strong { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.ops .ops-fig small { display: block; margin-top: 0.125rem; color: var(--ink-3); font-size: 0.75rem; line-height: 1.35; }
+.ops .ops-fig.lvl-amber { border-color: color-mix(in srgb, var(--note) 55%, transparent); background: var(--note-wash); }
+.ops .ops-fig.lvl-red { border-color: color-mix(in srgb, var(--loss) 60%, transparent); background: var(--loss-wash); }
+
+/* Panels: two columns on a wide screen for the short ones, the wide ones across. */
+.ops-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row dense; gap: 0.875rem; align-items: start; }
+.ops-money, .ops-agents, .ops-spend, .ops-rounds, .ops-alerts { grid-column: 1 / -1; }
+.ops-panel { display: grid; gap: 0.5rem; padding: 0.875rem 1rem 1rem; scroll-margin-top: 1rem; }
+.ops-app .lab-panel.ops-panel > h2 { align-items: baseline; padding: 0; color: var(--ink); font-size: 1.0625rem; }
+.ops-panel > h2 small { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.ops-lede { margin-top: -0.25rem; }
+.ops-body { display: grid; gap: 0.625rem; min-width: 0; }
+.ops-body > h3 { margin: 0.5rem 0 0; }
+.ops-panel.ops-failed { border-color: color-mix(in srgb, var(--note) 55%, transparent); }
+.ops-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.875rem; }
+
+/* A count against its cap. */
+.ops-meters { display: grid; gap: 0.625rem; }
+.ops-meter {
+  display: grid;
+  grid-template-columns: minmax(9rem, 17rem) minmax(4rem, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+.ops-meter-label { color: var(--ink-2); }
+.ops-meter-label:empty { display: none; }
+.ops-meter-value { text-align: right; white-space: nowrap; }
+.ops-meter-note { grid-column: 1 / -1; color: var(--ink-3); font-size: 0.75rem; }
+.ops-bar { display: block; width: 100%; height: 0.375rem; }
+.ops-bar-bed { fill: var(--inset); stroke: var(--line); stroke-width: 0.5; vector-effect: non-scaling-stroke; }
+.ops-bar-fill.lvl-ok { fill: var(--gain); }
+.ops-bar-fill.lvl-amber { fill: var(--note); }
+.ops-bar-fill.lvl-red { fill: var(--loss); }
+.ops-bar-fill.lvl-unknown { fill: var(--ink-3); }
+.ops-app td .ops-meter { grid-template-columns: 7rem max-content; justify-content: start; min-width: 11rem; }
+
+/* Bars over time. */
+.ops-cols { display: grid; gap: 0.25rem; margin: 0; }
+.ops-cols svg { display: block; width: 100%; height: 4.5rem; border-bottom: 1px solid var(--line); }
+.ops-cols figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 0.75rem; color: var(--ink-3); font-size: 0.75rem; }
+.ops-col { fill: var(--halo); }
+.ops-col.lvl-amber { fill: var(--note); }
+.ops-col.lvl-red { fill: var(--loss); }
+.ops-col.stack-decided, .ops-legend .stack-decided { fill: var(--gain); background: var(--gain); }
+.ops-col.stack-skipped, .ops-legend .stack-skipped { fill: var(--line-strong); background: var(--line-strong); }
+.ops-col.stack-failed, .ops-legend .stack-failed { fill: var(--loss); background: var(--loss); }
+.ops-legend i { display: inline-block; width: 0.625rem; height: 0.625rem; margin: 0 0.25rem 0 0.5rem; border-radius: 2px; vertical-align: -0.0625rem; }
+
+/* Words. */
+.ops-pill.lvl-ok { border-color: color-mix(in srgb, var(--gain) 50%, transparent); color: var(--gain); }
+.ops-pill.lvl-amber { border-color: color-mix(in srgb, var(--note) 60%, transparent); color: var(--note-ink); }
+.ops-pill.lvl-red { border-color: color-mix(in srgb, var(--loss) 55%, transparent); color: var(--loss); }
+.ops-id { color: var(--ink-3); }
+.ops-break { overflow-wrap: anywhere; }
+
+/* Alerts. */
+.ops-alert-list { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.ops-alert-list li { display: grid; gap: 0.25rem; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px; }
+.ops-alert-list li.lvl-red { border-left-color: var(--loss); }
+.ops-alert-list li.lvl-amber { border-left-color: var(--note); }
+.ops-alert-list p { color: var(--ink-2); }
+.ops-alert-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.625rem; }
+.ops-alert-head .mono { overflow-wrap: anywhere; }
+.ops-when { margin-left: auto; }
+
+@media (max-width: 1100px) {
+  .ops-grid { grid-template-columns: minmax(0, 1fr); }
+  .ops-two { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 680px) {
+  .ops .lab-nav.ops-nav { overflow-x: auto; scrollbar-width: none; padding-bottom: 0.25rem; white-space: nowrap; }
+  .ops .lab-nav.ops-nav a { flex: none; }
+  .ops .ops-strip, .ops .ops-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ops-panel { padding: 0.75rem 0.75rem 0.875rem; }
+  .ops-meter { grid-template-columns: minmax(0, 1fr) auto; }
+  .ops-meter .ops-bar { grid-column: 1 / -1; grid-row: 2; }
+  .ops-when { margin-left: 0; }
+}
+@media (max-width: 480px) {
+  .ops .lab-top .lab-tag { display: none; } /* the page's own heading says it; the header keeps one row */
+}

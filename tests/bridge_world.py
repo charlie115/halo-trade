@@ -53,6 +53,9 @@ class World:
         self.wallet_coins: dict[tuple[str, int], int] = {}  # one wallet's own, likewise
         self.allowances: dict[int, int] = {}
         self.txs: dict[str, dict] = {}
+        self.logs: list[dict] = []  # on the source chains: what eth_getLogs finds, by address and topics
+        self.block = 1_000_000  # every chain's newest block, made just now
+        self.gas_price = 10**9
         self.receipts: dict[str, dict] = {}
         self.skip_quote: dict | None = fixture("skip_msgs_testnet")
         route = self.skip_quote["route"]  # what was recorded, kept apart from anything a test then spoils in it
@@ -78,6 +81,7 @@ class World:
         self.down: set[str] = set()
         self.rpc_hosts = {urlsplit(source.rpc).netloc: source.chain_id for sources in bridge.SOURCES.values() for source in sources}
         self.rpc_hosts.update({urlsplit(dest.rpc).netloc: dest.evm_chain_id for dest in bridge.DESTS.values()})
+        self.rpc_hosts.update({urlsplit(rpc).netloc: chain for chain, rpc in bridge.LOGS_RPC.items()})
 
     def asked(self, host: str) -> list[object]:
         return [body for seen, _path, body in self.calls if seen == host]
@@ -116,6 +120,16 @@ class World:
             return hex(self.allowances.get(chain, 0))
         if method == "eth_getTransactionByHash":
             return self.txs.get(params[0])
+        if method == "eth_gasPrice":
+            return hex(self.gas_price)
+        if method == "eth_blockNumber":
+            return hex(self.block)
+        if method == "eth_getBlockByNumber":
+            return {"number": params[0], "timestamp": hex(self.now_s())}
+        if method == "eth_getLogs":
+            want = params[0]
+            return [log for log in self.logs if log["address"] == want["address"] and log["topics"][:len(want["topics"])] == want["topics"]
+                    and int(want["fromBlock"], 16) <= int(log["blockNumber"], 16) <= int(want["toBlock"], 16)]
         if method == "eth_getTransactionReceipt":
             return self.receipts.get(params[0])
         raise AssertionError(method)
@@ -210,6 +224,13 @@ class World:
         send = quote["steps"][-1]
         self.txs[tx_hash] = {"hash": tx_hash, "from": wallet, "to": send["to"], "input": send["data"]}
         self.receipts[tx_hash] = {"status": "0x1" if ok else "0x0", "logs": []}
+
+    def replaced(self, wallet: str, quote: dict, tx_hash: str, *, block: int | None = None) -> None:
+        """The wallet sent the quote's transaction again under another hash (sped up), and that one went through, moving the token to the contract."""
+        self.source_tx(wallet, quote, tx_hash)
+        send, token = quote["steps"][-1], quote["steps"][0]["to"]
+        log = transfer_log(token, send["to"], 1, sender=wallet)
+        self.logs.append({**log, "transactionHash": tx_hash, "blockNumber": hex(self.block if block is None else block)})
 
     def skip_received(self, tx_hash: str, mint: str, dest: bridge.Dest = TEST_DEST) -> None:
         # As Skip Go answers for a finished transfer (fixtures/bridge/skip_status_arrived.json): one CCTP hop, with the transaction on each side.

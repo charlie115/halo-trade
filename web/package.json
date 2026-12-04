@@ -18,6 +18,7 @@
     "@injectivelabs/utils": "1.20.66",
     "@reown/appkit": "1.8.19",
     "@reown/appkit-adapter-wagmi": "1.8.19",
+    "@reown/appkit-controllers": "1.8.19",
     "@wagmi/connectors": "5.11.2",
     "@wagmi/core": "2.21.2",
     "lightweight-charts": "5.2.1",

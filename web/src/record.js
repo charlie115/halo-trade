@@ -335,7 +335,7 @@ async function load() {
   }
 
   const testnet = about.network !== "mainnet";
-  $("network-note").textContent = testnet ? "Test network" : "Injective";
+  $("network-note").textContent = testnet ? "Test network" : "Injective mainnet";
   $("network-note").dataset.net = testnet ? "testnet" : "mainnet";
   $("network-note").hidden = false;
   $("record-testnet").hidden = !testnet;

@@ -556,7 +556,7 @@ async def continue_draft(request: Request, source: str, draft: str) -> Response:
         return Response(status_code=404)
     page = "/strategies" if source == "new" else f"/strategies/{source}"
     wallet = request.path_params.get("wallet")
-    if wallet and wallet not in {"metamask", "trust", "bitget"}:  # the wallets whose own browser a link can open
+    if wallet and wallet != "bitget":  # the only wallet the site works with
         return Response(status_code=404)
     intent = ""
     if wallet:

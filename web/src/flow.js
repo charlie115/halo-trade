@@ -70,7 +70,7 @@ export function flowSteps({ ticker, preset = null, tuning = null, options = null
   if (isNumber(risk.per_trade)) limits.push(`Sizes the trade so its stop-loss loses at most ${percent(risk.per_trade)} of the account${usd(risk.per_trade)}.`);
   if (isNumber(risk.leverage)) limits.push(`Keeps the position within ${Number(risk.leverage)}× your balance.`);
   if (isNumber(risk.daily_loss)) limits.push(`Opens nothing new once a day's losses reach ${percent(risk.daily_loss)}${usd(risk.daily_loss)}.`);
-  limits.push("After a loss it rests before the next trade.");
+  if (Number(plan.cooldown_windows) > 0) limits.push("After a loss it rests before the next trade.");
   limits.push("If the price moved too far while the AI was thinking, the trade is dropped.");
   // `check_drawdown` refuses entries; it does not pause the agent, so an open trade is still looked after.
   if (isNumber(plan.max_drawdown)) limits.push(`If the account falls ${percent(plan.max_drawdown)} from its high, it opens no more trades.`);

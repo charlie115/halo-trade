@@ -1,23 +1,63 @@
-# Hourly rounds (2026-12-04)
+# Hourly rounds: Battle Mio (2026-12-04)
 
-Every hour two characters take opposite sides of BTC, and each joined wallet picks one. The server
-opens the position, protects it with a stop on chain and closes it at :50. Off unless `HALO_ROUNDS=on`.
-Code: `rounds.py` (rules, store, loop), `rounds_api.py` (routes), `Service.round_enter`,
-`limits.ROUND_CHECKS`, the page's `web/src/rounds.js`. Everything in `docs/SPEC.md` about the
-transaction machine, stops, closes and the watcher holds unchanged.
+Every hour Mio makes a bold call on BTC and dares the viewers; each joined wallet rides with her (her side) or fades
+her (the other side). Lobi is the commentator and takes no side. The winner is stored as `mio` or `lobi`, `lobi`
+meaning the side against Mio (the faders). `/rounds/me` gives each wallet's record against her (`battle`) and each
+pick's outcome (`battles`: beat, with, lost, draw); `GET /rounds/board` lists who beat her most and who won most with her. The
+server opens the position, protects it with a stop on chain and closes it at :50. Off unless
+`HALO_ROUNDS=on`. Code: `rounds.py` (rules, store, loop, the debate's checks and fixed lines),
+`rounds_api.py` (routes), `Service.round_enter`, `limits.ROUND_CHECKS`, the page's `web/src/rounds.js`.
+Everything in `docs/SPEC.md` about the transaction machine, stops, closes and the watcher holds unchanged.
 
 ## The hour (UTC)
 
 | When | What |
 |---|---|
-| :00 | The round opens. Mio takes the side the hour that just ended moved (up or flat: long, down: short); Lobi takes the other. Their lines are fixed words around that move. |
+| :00 | The round opens. Mio makes her call, long or short, with her reason and her confidence (1-5); Lobi answers for the other side. Without a model (see "The debate") Mio takes the side the hour that just ended moved (up or flat: long, down: short). Picks open once the call is in, within about 40 seconds. |
+| :20, :30, :40 | Mio and Lobi say a word each on the move since :10: who is ahead, the minutes left. |
 | :00 to :10 | Joined wallets pick long or short, one pick per wallet per round, at most `HALO_ROUNDS_SEATS` (150) a round. Each pick is queued. |
 | from :00 | Picks are entered one at a time, in the order they came, through the one signer. A pick not reached by :20 is `missed`. |
 | :10 | Picks close. The mark now (`pick_mark`) is what the characters are judged from. |
-| :50 | Closing starts, in the order the positions were entered, so all are shut before funding settles on the hour. The mark now is `close_mark`; `winner` is whoever's side the move from :10 to :50 favoured (`draw` when flat). |
+| :50 | Closing starts, in the order the positions were entered, so all are shut before funding settles on the hour. The mark now is `close_mark`; `winner` is whoever's side the move from :10 to :50 favoured (`draw` when flat). The two sum the round up. |
 
 `HALO_ROUNDS_FROM` names the first round's hour (`2026-12-06T03`); `HALO_ROUNDS_SKIP` names hours
 with no round (`2026-12-09T18,2026-12-09T19`). Both are refused at start unless written that way.
+
+## The debate
+
+The characters' words come from the AI engine when the tree carries it and a model is configured
+(`HALO_LLM_*`), and `HALO_ROUNDS_TALK` is not `off`. The open code asks through the engine's door
+(`round_open` at :00, `round_talk` at :20, :30, :40 and :50) and runs the call as a task beside the
+round's loop, which never waits on it.
+
+- **What the model sees**: numbers only. At :00 the round's hour, the mark, the last six hourly moves
+  and closes, the six-hour high and low, Mio's record and run before this round
+  (`mio_record_before_this_round`), and the market desk's numbers. At :20, :30 and :40, the marks at
+  :10 and now, who is ahead, the minutes left, how many picked each side, and what each said at :00,
+  and no record. At :50 the result and Mio's record with this round already in it
+  (`mio_record_with_this_round`); the two are named apart because the model, handed the second under
+  the first's name, once added the round again ("two in a row" after one win). Never a headline,
+  never anything a viewer wrote.
+- **What it can do**: choose Mio's side and write one line each, in English and Korean, with an
+  emotion from a closed list. It never places, sizes or closes an order; each viewer picks a side and
+  the server opens that viewer's fixed position.
+- **What gets through** (`rounds.accept_open`, `accept_lines`): exactly one line for Mio and one for
+  Lobi, at most 220 characters in English and 150 in Korean, no link, domain, address or handle, and
+  no promise or push ("guaranteed", "risk-free", "all in", "borrow", "확실", "무조건", "올인" and the
+  like). From :20 on, no run of wins or losses ("two in a row", "streak", "2연승", "연속 두 번") unless
+  the record given has one, of two or more, and then only by that count (`rounds.run_fits`); a run of
+  hours up or down is the market's and passes. One bad line refuses the answer.
+- **When it does not**: no engine, no model, the rounds' daily call budget spent, a failed or refused
+  answer, or one not back within 40 seconds: the fixed lines in `rounds.py` stand in, and at :00 Mio
+  takes the last hour's side. The round never waits longer than that. A word not said within four
+  minutes of its time (after a restart) is skipped.
+- **Cost**: one call per slot for everyone watching, five a round, about 120 a day, booked on the LLM
+  lane `rounds` (`HALO_ROUNDS_TALK_DAILY_CALLS`, 200). `rounds.call_source` says which way each call was made.
+- **Voice**: with the site's voice on (`HALO_VOICE=on`, an ElevenLabs key and the characters' voice
+  ids), `POST /rounds/voice {round_id, slot, seq, lang}` says one of a round's own lines. Nobody sends
+  text to be spoken. A line is recorded once and served from the cache to every viewer, on its own
+  daily cap (`HALO_ROUNDS_VOICE_DAILY_CHARS`, 30,000 characters), apart from the owners' chat voice.
+  The page's "Listen" plays each new line as it comes.
 
 ## The position
 
@@ -35,9 +75,9 @@ with no round (`2026-12-09T18,2026-12-09T19`). Both are refused at start unless 
 
 The agent's checks, in the same order and the same functions, except:
 
-- **Status**: the wallet's AI agent must be off (`paused`). An agent that is on refuses the entry with
-  `AGENT_RUNNING`. Joining refuses it too, and starting the agent refuses a wallet in the rounds
-  (`IN_ROUNDS`): the two never trade one wallet.
+- **Status**: the wallet's AI agent may be on or off (since 2026-12-04). One wallet holds one position: a
+  pick is refused while a position is open (`POSITION_OPEN`), and while a pick is queued or in play the
+  agent sits out (`ROUND_IN_PLAY`): it neither enters nor manages the round's position.
 - **Daily loss**: only what was lost today, flat: `HALO_ROUNDS_DAILY_LOSS` (10%) of the UTC day's
   start. The agent's rule also holds a new entry's worst case against what is left of the day; with a
   fixed size one losing round would end the day, so a round does not use it.
@@ -68,9 +108,11 @@ Leaving the rounds stops a waiting round entry the way stopping the agent stops 
 The token can do nothing but open the round's fixed position in its own wallet, read that wallet's
 picks and leave. It never withdraws, never changes size, never starts the agent.
 
-`GET /rounds/now` (public, per-client limit): the round now with its phase, sides, the move behind
-Mio's side, marks, winner and pick counts, whether one is due this hour, the next round's start, the
-last 12 rounds and the characters' tally.
+`GET /rounds/now` (public, per-client limit): the round now with its phase, sides, how Mio's call was
+made (`call`: source and confidence), the move behind the rule's side, marks, winner, pick counts and
+the characters' lines so far (`lines`, both languages); whether one is due this hour, the next round's
+start, the last 12 rounds, the characters' tally, Mio's record and run (`record`), and whether the
+lines can be heard (`voice`).
 
 ## Pick states
 

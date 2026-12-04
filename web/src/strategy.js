@@ -55,7 +55,7 @@ function showError(text) {
 // under "How this is measured".
 function showNetwork(network, { note = true } = {}) {
   const testnet = network !== "mainnet";
-  $("network-note").textContent = testnet ? "Test network" : "Injective";
+  $("network-note").textContent = testnet ? "Test network" : "Injective mainnet";
   $("network-note").dataset.net = testnet ? "testnet" : "mainnet";
   $("network-note").hidden = false;
   $("strategy-testnet").hidden = !testnet || !note;
@@ -91,9 +91,33 @@ function card(strategy) {
 }
 
 // ------------------------------------------------------------------------------- the list
+// Before anyone has put a strategy up: HaloTrade's own three, each a way into the maker. Never an
+// empty page behind the landing's links.
+async function presetCards(open) {
+  let config;
+  try {
+    config = await readConfig();
+  } catch {
+    return [];
+  }
+  return (config.presets || []).filter((preset) => preset.tuning && preset.tuning.options).map((preset) => {
+    const item = el("li", "strategy-card is-preset");
+    const head = el("p");
+    head.append(el("span", "strategy-card-name", preset.name), el("span", "strategy-tag", "by HaloTrade"));
+    item.append(head);
+    if (preset.summary) item.append(el("p", "strategy-card-meta", preset.summary));
+    const make = el("button", "inline", `Change ${preset.name} by talking`);
+    make.type = "button";
+    make.addEventListener("click", () => open(preset.id));
+    item.append(make);
+    return item;
+  });
+}
+
 async function showList() {
   const author = authorFromQuery(window.location.search);
   let sort = "new";
+  let start = "trend"; // the preset the maker opens on
   $("list-view").hidden = false;
   if (author) {
     $("list-title").textContent = `Strategies by ${shortAddress(author)}`;
@@ -112,11 +136,23 @@ async function showList() {
     }
     showError("");
     showNetwork(body.network);
-    $("list-cards").replaceChildren(...body.strategies.map(card));
-    $("list-empty").hidden = body.strategies.length > 0;
+    const none = body.strategies.length === 0;
+    const seeded = none && !author ? await presetCards(openOn) : [];
+    $("list-cards").replaceChildren(...(seeded.length ? seeded : body.strategies.map(card)));
+    $("list-empty").hidden = !none || seeded.length > 0;
   }
 
-  bindMaker($("list-make"), $("make"), $("make-body"), $("make-error"), () => ({ kind: "preset", preset: "trend" }));
+  // A preset's card opens the maker on that preset; once it is open, its own picker switches.
+  function openOn(preset) {
+    if (!$("make").hidden) {
+      $("make").scrollIntoView({ block: "start" });
+      return;
+    }
+    start = preset;
+    $("list-make").click();
+  }
+
+  bindMaker($("list-make"), $("make"), $("make-body"), $("make-error"), () => ({ kind: "preset", preset: start }));
   document.querySelectorAll("[data-sort]").forEach((button) => {
     button.addEventListener("click", () => {
       sort = button.dataset.sort;
@@ -237,6 +273,7 @@ function bindMaker(button, section, body, error, source) {
     const opening = section.hidden;
     section.hidden = !opening;
     button.setAttribute("aria-expanded", String(opening));
+    button.hidden = opening; // the open panel is its own heading: the button above it would only repeat it
     if (!opening) return;
     if (made) {
       section.scrollIntoView({ block: "start" });
@@ -260,7 +297,7 @@ function bindMaker(button, section, body, error, source) {
       return;
     }
     const { createFork } = await import("./fork.js");
-    made = createFork(body, { source: from, presets, testnet: config.network === "testnet", signedIn: savedSession, signIn: signInHere, signOut: forgetSession });
+    made = createFork(body, { source: from, presets, signedIn: savedSession, signIn: signInHere, signOut: forgetSession, title: section.querySelector("h2") });
     section.scrollIntoView({ block: "start" });
     if (!location.hash.startsWith("#draft=") && !window.matchMedia("(pointer: coarse)").matches) made.focus();
   };

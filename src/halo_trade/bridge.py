@@ -54,11 +54,13 @@ router = APIRouter()
 
 USDC_DECIMALS = 6
 QUOTE_TTL_MS = 3 * 60_000  # a quote is the wallet's to sign for this long
-LATE_REPORT_MS = 30 * 60_000  # a signed transfer may be reported this long after its quote ran out
+# A signed transfer may be reported this long after its quote ran out: the page that lost its
+# connection, or its sign-in, tells us when it is back. What it reports is checked like any other.
+LATE_REPORT_MS = 24 * 3_600_000
 SOURCES_PER_MIN = 12  # per session
 QUOTE_PER_MIN = 6  # per session
 STATUS_PER_MIN = 40  # per session
-OPEN_PER_WALLET = 3  # transfers sent and not yet settled
+OPEN_PER_WALLET = 10  # transfers sent and not yet settled, each one watched until it lands
 CHECK_EVERY_MS = 5_000  # one transfer is looked up at most this often, whoever asks
 SWEEP_S = 15  # the background pass over transfers nobody is watching
 SLOW_AFTER_MS = 30 * 60_000  # after this long, once a minute
@@ -68,6 +70,18 @@ FORGET_MS = 48 * 3_600_000
 # Past this it needs a person: the money is with the wallet or the provider, never with us.
 GIVE_UP_MS = {"circle": 3 * 3_600_000, "debridge": 3_600_000, "lifi": 3_600_000}
 SOURCE_UNSEEN_MS = 30 * 60_000  # a reported transaction the source chain has never heard of
+# A wallet may replace a transaction it sent (sped up: the same call again, at another fee). Then the
+# reported one is never mined; where the token moved from the wallet to the same contract since, the
+# replacement is found by that move and followed instead. A little under each chain's block time, so
+# the blocks looked through reach back far enough.
+BLOCK_S = {1: 12.0, 11155111: 12.0, 42161: 0.25, 421614: 0.25, 8453: 2.0, 84532: 2.0, 56: 0.4}
+REPLACED_MARGIN_MS = 5 * 60_000  # how long before the report the replacement is looked for
+LOGS_SPAN = 2_000  # blocks per eth_getLogs
+LOGS_SPANS_MAX = 12
+# Where a chain's usual public node refuses eth_getLogs (BNB Chain's and Base's do, 12-04), one that
+# answers it, for that search only. HALO_BRIDGE_LOGS_RPC_<chain> names another; a private node set with
+# HALO_BRIDGE_RPC_<chain> is asked before these.
+LOGS_RPC = {56: "https://bsc-rpc.publicnode.com", 8453: "https://base-rpc.publicnode.com", 84532: "https://base-sepolia-rpc.publicnode.com"}
 # The most a route may take off the amount, flat fees apart. A quote over it is refused.
 MAX_COST = {"circle": Decimal("0.01"), "debridge": Decimal("0.03"), "lifi": Decimal("0.015")}
 # A chain's own coin is swapped on the way and valued by a price feed that lags the market a little,
@@ -87,6 +101,11 @@ LIFI_API = "https://li.quest"
 LIFI_SEND = "0x17917a4e"
 LIFI_SLIPPAGE = "0.005"  # what a swap on the way may slip before the transaction reverts instead
 LIFI_FINALITY = (1000, 2000)  # Circle's fast and standard attestation
+# Without a key of our own LI.FI answers this whole site about 75 quotes in two hours. One wallet takes
+# no more than its share; once LI.FI says it was asked too often, it is left alone for a while.
+LIFI_KEYLESS_PER_WALLET = 15
+LIFI_KEYLESS_WINDOW_MS = 2 * 3_600_000
+LIFI_REST_MS = 10 * 60_000
 LIFI_SWAPS_MAX = 8
 NATIVE = "0x" + "00" * 20  # how LI.FI names a chain's own coin
 COIN_GAS_RESERVE = 3 * 10**14  # wei of a coin left in the wallet, for the network fee of the transfer itself
@@ -199,6 +218,9 @@ CONTRACTS: dict[str, dict[int, frozenset[str]]] = {
 LIFI_USDC = {42161: "0xaf88d065e77c8cc2239327c5edb3a432268e5831", 8453: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"}
 # deBridge's flat fee, paid in the chain's coin with the transfer: twice what it asks today is the most we pass on.
 DEBRIDGE_FLAT_FEE_MAX = {56: 10**16}
+# What the network fee of each step may come to, in gas, with room: for the check, before a route that
+# takes a flat fee in the chain's coin is offered, that the wallet holds that fee and the network's.
+FEE_GAS = {"approve": 60_000, "send": 400_000}
 
 
 def _word(value: "str | int") -> str:
@@ -277,6 +299,18 @@ def _refuse(why: str) -> BridgeUnavailable:
     """The provider answered, and the answer is not one we will hand to a wallet."""
     logger.warning("a bridge route was refused: %s", why)
     return BridgeUnavailable(why)
+
+
+def _ours(sent: Any, row: Any) -> bool:
+    """Whether a source-chain transaction is the one this row handed out: from the wallet, to the contract, with the calldata."""
+    try:
+        return (
+            str(sent["from"]).lower() == row["eth_address"]
+            and str(sent.get("to") or "").lower() == row["send_to"]
+            and _data_hash(_data(sent["input"])) == row["send_data_hash"]
+        )
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise BridgeUnavailable("source transaction shape") from exc
 
 
 def _checked_circle(body: Any, source: Source, dest: Dest, wallet: str, amount: int) -> Quote:
@@ -473,6 +507,8 @@ class Bridge:
         self._http = httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False, transport=transport, headers={"User-Agent": USER_AGENT})
         self._locks: dict[str, asyncio.Lock] = {}
         self._prices: dict[int, tuple[int, Decimal]] = {}  # a coin's price by chain, kept for a moment
+        self._lifi_asked: dict[str, list[int]] = {}  # when each wallet asked LI.FI, while we have no key
+        self._lifi_rest_until = 0
         dest = DESTS.get(ctx.settings.network)
         if dest is not None:
             dest = replace(dest, rpc=os.environ.get("HALO_BRIDGE_INJ_EVM_RPC", dest.rpc))
@@ -484,6 +520,11 @@ class Bridge:
             for source in listed
             if reaches[source.provider]
         )
+        self._logs_rpc: dict[int, str] = {
+            source.chain_id: os.environ.get(f"HALO_BRIDGE_LOGS_RPC_{source.chain_id}")
+            or (source.rpc if f"HALO_BRIDGE_RPC_{source.chain_id}" in os.environ else LOGS_RPC.get(source.chain_id, source.rpc))
+            for source in self.sources
+        }
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -620,6 +661,21 @@ class Bridge:
     async def allowance(self, source: Source, wallet: str, spender: str) -> Optional[int]:
         return await self._call_number(source, ALLOWANCE + _word(wallet) + _word(spender))
 
+    async def coin_short(self, source: Source, wallet: str, value: int, approve: bool) -> Optional[tuple[int, int]]:
+        """(need, has) in the chain's coin when the wallet holds less than `value` sent with the transfer
+        plus the network fee of its steps; None when it holds enough or that cannot be read."""
+        try:
+            has, price = await asyncio.gather(
+                self._rpc(source.rpc, "eth_getBalance", [wallet, "latest"]), self._rpc(source.rpc, "eth_gasPrice", []),
+            )
+            has, price = int(has, 16), int(price, 16)
+        except (BridgeUnavailable, TypeError, ValueError):
+            return None
+        gas = FEE_GAS["send"] + (FEE_GAS["approve"] if approve else 0)
+        need = value + price * gas * 12 // 10
+        need = -(-need // 10**12) * 10**12  # to six places, up: what the page shows is enough
+        return (need, has) if has < need else None
+
     # Asking for a route.
 
     async def quote(self, source: Source, wallet: str, amount: int, *, fast: bool = False, worth: Optional[int] = None) -> Quote:
@@ -673,6 +729,16 @@ class Bridge:
         return {"x-lifi-api-key": key} if key else None
 
     async def _quote_lifi(self, source: Source, dest: Dest, wallet: str, amount: int, worth: int) -> Quote:
+        now = self.ctx.clock()
+        if now < self._lifi_rest_until:
+            raise _Deny(503, "ROUTE_BUSY")
+        if not self.ctx.settings.bridge_lifi_key:
+            asked = [at for at in self._lifi_asked.get(wallet, ()) if now - at < LIFI_KEYLESS_WINDOW_MS]
+            if len(asked) >= LIFI_KEYLESS_PER_WALLET:
+                raise _Deny(429, "ROUTE_BUSY")
+            if len(self._lifi_asked) > 5_000:
+                self._lifi_asked = {who: times for who, times in self._lifi_asked.items() if times and now - times[-1] < LIFI_KEYLESS_WINDOW_MS}
+            self._lifi_asked[wallet] = [*asked, now]
         status, body = await self._fetch("GET", f"{LIFI_API}/v1/quote", headers=self._lifi_headers(), params={
             "fromChain": str(source.chain_id), "toChain": str(dest.evm_chain_id), "fromToken": source.token, "toToken": dest.usdc, "fromAmount": str(amount),
             "fromAddress": wallet, "toAddress": wallet, "order": "FASTEST", "allowBridges": "polymer", "slippage": LIFI_SLIPPAGE,
@@ -680,8 +746,15 @@ class Bridge:
         })
         if status == 200:
             return _checked_lifi(body, source, dest, wallet, amount, worth)
-        if status == 429 or status >= 500:
-            raise BridgeUnavailable(f"lifi {status}")  # its limit on how often it may be asked, or its own trouble
+        if status == 429:  # asked too often: by this site as a whole, without a key of our own
+            self._lifi_rest_until = now + LIFI_REST_MS
+            await alerts.raise_alert(
+                self.ctx, level="warning", kind="bridge_lifi_limited", user_id=None,
+                detail=f"key={'yes' if self.ctx.settings.bridge_lifi_key else 'no'}", dedupe_key=f"bridge_lifi_limited:{now // 3_600_000}",
+            )
+            raise _Deny(503, "ROUTE_BUSY")
+        if status >= 500:
+            raise BridgeUnavailable(f"lifi {status}")
         raise _Deny(409, "ROUTE_UNAVAILABLE")
 
     # Following a transfer to its arrival.
@@ -716,30 +789,36 @@ class Bridge:
         if source is None or self.dest is None:
             return
         state = row["state"]
-        if state == "sent":
-            state = await self._look_source(row, source, now)  # its arrival is the next look's: no provider knows it this soon
-        elif row["source_tx"]:
-            state = await self._look_arrival(row, source, self.dest, now) or state
-        if state in OPEN_STATES and now - (row["sent_ms"] or now) > GIVE_UP_MS[row["provider"]]:
-            await self._needs_person(row, "TIMED_OUT")
+        try:
+            if state == "sent":
+                state = await self._look_source(row, source, now)  # its arrival is the next look's: no provider knows it this soon
+            elif row["source_tx"]:
+                state = await self._look_arrival(row, source, self.dest, now) or state
+        finally:  # a node or provider that cannot be read for hours is no reason to wait without telling anyone
+            if state in OPEN_STATES and now - (row["sent_ms"] or now) > GIVE_UP_MS[row["provider"]]:
+                await self._needs_person(row, "TIMED_OUT")
 
     async def _look_source(self, row: Any, source: Source, now: int) -> str:
         """The reported transaction on its own chain: is it the one this row handed out, and did it go through."""
         sent = await self._rpc(source.rpc, "eth_getTransactionByHash", [row["source_tx"]])
         if sent is None:
-            if now - row["sent_ms"] > SOURCE_UNSEEN_MS:
-                await self._set(row["id"], state="failed", detail="SOURCE_NOT_FOUND")
-                return "failed"
-            return "sent"
-        try:
-            same = (
-                str(sent["from"]).lower() == row["eth_address"]
-                and str(sent.get("to") or "").lower() == row["send_to"]
-                and _data_hash(_data(sent["input"])) == row["send_data_hash"]
+            if now - row["sent_ms"] <= SOURCE_UNSEEN_MS:
+                return "sent"
+            replaced = await self._replacement(row, source)
+            if replaced is not None:
+                try:
+                    await self._set(row["id"], source_tx=replaced)
+                    logger.info("inflow %s: its transaction was replaced by %s", row["id"], replaced)
+                    return "sent"  # the next look reads the replacement
+                except sqlite3.IntegrityError:
+                    pass  # already another transfer's
+            await self._set(row["id"], state="failed", detail="SOURCE_NOT_FOUND")
+            await alerts.raise_alert(
+                self.ctx, level="warning", kind="inflow_unseen", user_id=None,
+                detail=f"id={row['id']} provider={row['provider']} chain={row['source_chain']}", dedupe_key=f"inflow_unseen:{row['id']}",
             )
-        except (KeyError, TypeError, ValueError) as exc:
-            raise BridgeUnavailable("source transaction shape") from exc
-        if not same:
+            return "failed"
+        if not _ours(sent, row):
             await self._set(row["id"], state="failed", detail="TX_MISMATCH")
             return "failed"
         receipt = await self._rpc(source.rpc, "eth_getTransactionReceipt", [row["source_tx"]])
@@ -752,6 +831,34 @@ class Bridge:
         if row["provider"] == "circle":
             await self._skip_track(row, source)
         return "arriving"
+
+    async def _replacement(self, row: Any, source: Source) -> Optional[str]:
+        """The wallet's own replacement for a reported transaction the chain does not know: the same
+        call to the same contract, found by the token's move from the wallet to that contract since
+        the report. A coin sent with the call leaves no such trace: none is looked for."""
+        if source.coin:
+            return None
+        rpc = self._logs_rpc.get(source.chain_id, source.rpc)  # one node for the whole search, so its blocks agree
+        try:
+            latest = int(await self._rpc(rpc, "eth_blockNumber", []), 16)
+            stamp = int((await self._rpc(rpc, "eth_getBlockByNumber", [hex(latest), False]))["timestamp"], 16)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BridgeUnavailable("block shape") from exc
+        back_s = max(0, stamp - (row["sent_ms"] - REPLACED_MARGIN_MS) // 1000)
+        first = max(0, latest - int(back_s / BLOCK_S.get(source.chain_id, 1.0)) - 1)
+        topics = [TRANSFER_TOPIC, "0x" + _word(row["eth_address"]), "0x" + _word(row["send_to"])]
+        for start in range(first, min(latest + 1, first + LOGS_SPAN * LOGS_SPANS_MAX), LOGS_SPAN):
+            logs = await self._rpc(rpc, "eth_getLogs", [{
+                "address": source.token, "topics": topics, "fromBlock": hex(start), "toBlock": hex(min(latest, start + LOGS_SPAN - 1)),
+            }])
+            for log in logs if isinstance(logs, list) else ():
+                found = str(log.get("transactionHash") or "").lower() if isinstance(log, dict) else ""
+                if not _HASH_RE.fullmatch(found) or found == row["source_tx"]:
+                    continue
+                sent = await self._rpc(rpc, "eth_getTransactionByHash", [found])
+                if sent is not None and _ours(sent, row):
+                    return found
+        return None
 
     async def _skip_track(self, row: Any, source: Source) -> None:
         """Skip Go follows a transfer it was told of. Asking twice is harmless."""
@@ -1022,10 +1129,11 @@ async def bridge_quote(request: Request, body: QuoteIn) -> JSONResponse:
         raise _Deny(400, "AMOUNT_BELOW_MIN", limit=f"min_usd={least}")
     if dollars > settings.bridge_max_usd:
         raise _Deny(400, "AMOUNT_OVER", limit=f"max_usd={settings.bridge_max_usd}")
-    day_start = now - now % 86_400_000
-    sent_today = ctx.db.execute("SELECT COUNT(*) FROM inflows WHERE eth_address=? AND sent_ms>=?", (wallet, day_start)).fetchone()[0]
-    if sent_today >= settings.bridge_wallet_daily:
-        raise _Deny(429, "DAILY_LIMIT", limit=f"per_day={settings.bridge_wallet_daily}")
+    if settings.bridge_wallet_daily:  # 0, the default since 2026-12-04: as many transfers a day as the owner sends
+        day_start = now - now % 86_400_000
+        sent_today = ctx.db.execute("SELECT COUNT(*) FROM inflows WHERE eth_address=? AND sent_ms>=?", (wallet, day_start)).fetchone()[0]
+        if sent_today >= settings.bridge_wallet_daily:
+            raise _Deny(429, "DAILY_LIMIT", limit=f"per_day={settings.bridge_wallet_daily}")
     open_now = ctx.db.execute("SELECT COUNT(*) FROM inflows WHERE eth_address=? AND state IN ('sent','arriving')", (wallet,)).fetchone()[0]
     if open_now >= OPEN_PER_WALLET:
         raise _Deny(429, "TOO_MANY_OPEN", limit=f"open={OPEN_PER_WALLET}")
@@ -1034,6 +1142,13 @@ async def bridge_quote(request: Request, body: QuoteIn) -> JSONResponse:
         allowed = amount if source.coin else await bridge.allowance(source, wallet, quote.send_to)  # a coin is sent with the call, never approved
     except BridgeUnavailable:
         raise _Deny(503, "BRIDGE_UNAVAILABLE") from None
+    approve = allowed is None or allowed < amount
+    if quote.send_value and not source.coin:
+        # A flat fee in the chain's coin goes with the transfer (deBridge's). Said before the wallet is
+        # asked anything: otherwise it approves, pays for that, and then cannot send.
+        short = await bridge.coin_short(source, wallet, quote.send_value, approve)
+        if short is not None:
+            raise _Deny(400, "FEE_SHORT", limit=f"need={human(short[0], 18)}", has=human(short[1], 18), fee=human(quote.send_value, 18))
     inflow_id = secrets.token_urlsafe(18)
     expires = now + QUOTE_TTL_MS
     async with _write_tx(ctx) as db:
@@ -1045,7 +1160,7 @@ async def bridge_quote(request: Request, body: QuoteIn) -> JSONResponse:
              _data_hash(quote.send_data), str(quote.send_value), quote.provider_ref, expires, now, now),
         )
     steps: list[dict[str, Any]] = []
-    if allowed is None or allowed < amount:
+    if approve:
         steps.append({"kind": "approve", "chain_id": source.chain_id, "to": source.token, "data": approval_data(quote.send_to, amount), "value": "0x0", "spender": quote.send_to})
     steps.append({"kind": "send", "chain_id": source.chain_id, "to": quote.send_to, "data": quote.send_data, "value": hex(quote.send_value)})
     return JSONResponse({

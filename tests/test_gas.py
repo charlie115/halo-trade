@@ -165,5 +165,5 @@ async def test_it_needs_the_wallet_s_session_and_has_a_daily_limit():
 
 def test_the_settings_and_the_table_exist():
     ctx = AppContext(settings=Settings(network="testnet"), db=connect(":memory:"), chain=MockChain())
-    assert ctx.settings.pay_user_gas is False and ctx.settings.pay_user_gas_daily == 12
+    assert ctx.settings.pay_user_gas is False and ctx.settings.pay_user_gas_daily == 100 and ctx.settings.pay_user_gas_global_daily == 20000
     assert ctx.db.execute("SELECT COUNT(*) FROM gas_paid").fetchone()[0] == 0

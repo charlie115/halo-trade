@@ -30,7 +30,7 @@ function pinned(name, pattern) {
 const face = existsSync(resolve(root, "src/face/index.js")) ? "./src/face/index.js" : "./src/face-none.js";
 const result = await build({
   absWorkingDir: root,
-  entryPoints: ["src/main.js", "src/stats.js", "src/lab.js", "src/record.js", "src/strategy.js", "src/app.css", "src/lab.css", "src/record.css", "src/strategy.css"],
+  entryPoints: ["src/main.js", "src/stats.js", "src/lab.js", "src/record.js", "src/strategy.js", "src/ops.js", "src/app.css", "src/lab.css", "src/record.css", "src/strategy.css", "src/ops.css"],
   alias: { "@halo/face": face },
   outdir: "dist/assets",
   bundle: true,
@@ -63,6 +63,8 @@ for (const [path, meta] of Object.entries(result.metafile.outputs)) {
   if (meta.entryPoint.endsWith("strategy.css")) names.STRATEGY_CSS = `/assets/${file}`;
   if (meta.entryPoint.endsWith("app.css")) names.CSS = `/assets/${file}`;
   if (meta.entryPoint.endsWith("lab.css")) names.LAB_CSS = `/assets/${file}`;
+  if (meta.entryPoint.endsWith("src/ops.js")) names.OPS_JS = `/assets/${file}`;
+  if (meta.entryPoint.endsWith("ops.css")) names.OPS_CSS = `/assets/${file}`;
 }
 
 // The theme script is a classic script in <head>, so it is built apart from the module graph.
@@ -84,7 +86,7 @@ names.THEME_JS = `/assets/${Object.keys(theme.metafile.outputs)[0].split("/").po
 
 names.FAVICON = `data:image/svg+xml;base64,${readFileSync(resolve(root, "src/assets/mark.svg")).toString("base64")}`;
 
-for (const page of ["index.html", "stats.html", "lab.html", "record.html", "strategy.html"]) {
+for (const page of ["index.html", "stats.html", "lab.html", "record.html", "strategy.html", "ops.html"]) {
   let html = readFileSync(resolve(root, "src", page), "utf-8");
   for (const [key, value] of Object.entries(names)) html = html.replaceAll(`{{${key}}}`, value);
   writeFileSync(resolve(outdir, page), html);

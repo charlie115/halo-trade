@@ -64,3 +64,10 @@ def test_a_project_id_that_is_not_one_stops_the_start(bad):
         startup.validate_settings(Settings(network="testnet", reown_project_id=bad))
     startup.validate_settings(Settings(network="testnet", reown_project_id=PROJECT))
     startup.validate_settings(Settings(network="testnet"))
+
+
+async def test_the_page_is_told_whether_a_computer_may_use_the_browser_extension():
+    _ctx, client = stage(reown_project_id=PROJECT)
+    assert (await client.get("/onboard/config")).json()["wallet_extension"] is False  # the QR code only, by default
+    _ctx, client = stage(reown_project_id=PROJECT, wallet_extension=True)
+    assert (await client.get("/onboard/config")).json()["wallet_extension"] is True

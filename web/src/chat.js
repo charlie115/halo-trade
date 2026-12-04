@@ -6,6 +6,7 @@ import { fieldsFor, stable } from "./tune.js";
 import { fillWithSupport } from "./support.js";
 
 const MAX_CHARS = 2000;
+const LOW_LEFT = 5; // "3 messages left today" shows below this many
 
 const $ = (id) => document.getElementById(id);
 
@@ -159,7 +160,7 @@ export function createChat(host) {
       const starts = !host.demo() && !host.running();
       const note = host.demo()
         ? "Example only. Nothing is signed."
-        : `Nothing changes until you sign. ${starts ? "Signing also starts the agent." : "Your result starts again from zero."}`;
+        : `Nothing changes until you sign.${starts ? " Signing also starts the agent." : ""}`;
       parts.push(node("p", "proposal-note", note));
       if (message.error) {
         const error = node("p", "error");
@@ -201,6 +202,11 @@ export function createChat(host) {
       el.append(message.card);
       paintCard(message);
     }
+    // A withdrawal to the owner's own wallet: the page's own card, signed like the Withdraw button's.
+    if (message.withdraw && host.withdrawCard) {
+      const card = host.withdrawCard(message.withdraw);
+      if (card) el.append(card);
+    }
     // A transfer in from another chain: the page's own card, which asks for the cost and hands the wallet the transfer.
     if (message.bring && host.bringCard) {
       const card = host.bringCard(message.bring);
@@ -225,6 +231,7 @@ export function createChat(host) {
     atEnd = true;
     toEnd();
     els.chips.hidden = messages.some((message) => message.role === "user") || sending; // the agent's own lines leave the starters there
+    host.conversation?.(messages.filter((message) => message.role === "user").length); // what the visitor has asked so far
   }
 
   function add(message) {
@@ -304,7 +311,7 @@ export function createChat(host) {
           if (message.proposal && message.state === "pending") setState(message, "stale");
         });
       }
-      const said = add({ role: body.notice ? "notice" : "assistant", text: String(body.reply || ""), proposal: body.proposal || null, bring: body.bring || null, state: "pending" });
+      const said = add({ role: body.notice ? "notice" : "assistant", text: String(body.reply || ""), proposal: body.proposal || null, bring: body.bring || null, withdraw: body.withdraw || null, state: "pending" });
       host.spoke?.(body, said.el.querySelector(".msg-text")); // the agent's face and voice, when the page has them
     } catch (error) {
       if (mine !== epoch) return;
@@ -361,7 +368,13 @@ export function createChat(host) {
       chip.disabled = busy || sending;
     });
     if (els.abilities) els.abilities.disabled = busy || sending;
-    els.left.textContent = host.demo() || left === null ? "" : `${left} messages left today`;
+    // The day's allowance is said only when it is nearly used up: a meter is not a conversation.
+    els.left.textContent = host.demo() || left === null || left >= LOW_LEFT ? "" : `${left} messages left today`;
+    // The first starter follows what the agent is doing: waiting for a trade, or holding one.
+    const holding = Boolean(host.holding?.());
+    els.chips.querySelectorAll("[data-when]").forEach((chip) => {
+      chip.hidden = chip.dataset.when !== (holding ? "holding" : "flat");
+    });
     messages.forEach((message) => {
       if (!message.proposal || message.state !== "pending") return;
       message.card.querySelectorAll("button").forEach((button) => {
