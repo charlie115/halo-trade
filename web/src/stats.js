@@ -53,6 +53,50 @@ function fillRow(fill) {
   return li;
 }
 
+// One arrival: when, how much from where, and its transaction on each chain.
+function broughtRow(item) {
+  const li = document.createElement("li");
+  li.className = "fill";
+  const at = document.createElement("time");
+  at.textContent = Number.isFinite(item.at_ms) ? when(item.at_ms) : "";
+  if (Number.isFinite(item.at_ms)) at.dateTime = new Date(item.at_ms).toISOString();
+  const what = document.createElement("span");
+  what.className = "fill-kind";
+  what.dataset.kind = "open";
+  what.textContent = `${Number(item.usd).toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC from ${item.chain}`;
+  const links = document.createElement("span");
+  links.className = "fill-hash";
+  for (const [url, text] of [[item.source_url, item.chain], [item.dest_url, "Injective"]]) {
+    if (!url) continue;
+    const a = document.createElement("a");
+    a.href = url;
+    a.rel = "noopener noreferrer";
+    a.target = "_blank";
+    a.textContent = `${text} \u2197`;
+    a.setAttribute("aria-label", `This transfer on ${text}'s explorer`);
+    if (links.childNodes.length) links.append(" \u00b7 ");
+    links.append(a);
+  }
+  li.append(at, what, links);
+  return li;
+}
+
+function showBrought(brought) {
+  const section = document.getElementById("brought");
+  const latest = document.getElementById("brought-latest");
+  section.hidden = !brought;
+  latest.hidden = !brought || brought.recent.length === 0;
+  if (!brought) return;
+  figure("s-brought", usd(brought.usd));
+  document.getElementById("s-brought-wallets").textContent = String(brought.wallets);
+  document.getElementById("s-brought-onboarded").textContent = String(brought.wallets_onboarded);
+  document.getElementById("s-brought-coming").textContent = String(brought.on_the_way);
+  const chains = document.getElementById("brought-chains");
+  chains.textContent = brought.by_chain.map((row) => `${row.chain}: ${usd(row.usd)} USDC in ${row.transfers}`).join(" \u00b7 ");
+  chains.hidden = brought.by_chain.length === 0;
+  document.getElementById("brought-list").replaceChildren(...brought.recent.map(broughtRow));
+}
+
 async function load() {
   const asof = document.getElementById("stats-asof");
   const errorEl = document.getElementById("stats-error");
@@ -77,6 +121,7 @@ async function load() {
     net.dataset.net = testnet ? "testnet" : "mainnet";
     net.hidden = false;
 
+    showBrought(stats.brought || null);
     const list = document.getElementById("fills-list");
     list.replaceChildren(...stats.last_fills.map(fillRow));
     document.getElementById("fills-empty").hidden = stats.last_fills.length !== 0;

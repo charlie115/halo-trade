@@ -5,7 +5,7 @@ import { getConfig, postBacktest } from "./api.js";
 import { createBacktest } from "./backtest.js";
 import { anchorDefinitions } from "./popover.js";
 import { forgetSession, signInHere, savedSession } from "./signin.js";
-import { authorFromQuery, chipOf, idFromPath, resultLines, resultView, shortAddress, signedPercent, tone, treeOf } from "./strategy-model.js";
+import { authorFromQuery, chipOf, idFromPath, resultLines, resultView, resultWhen, shortAddress, signedPercent, tone, treeOf } from "./strategy-model.js";
 import { bindThemeToggle } from "./theme-toggle.js";
 
 const $ = (id) => document.getElementById(id);
@@ -134,7 +134,10 @@ function treeNode(item) {
   const box = el("div", "tree-card");
   const head = el("p", "tree-name-line");
   head.append(link(item.path, item.name, "tree-name"));
-  if (item.since) head.append(el("span", `tree-result ${tone(item.since.net_pct)}`, signedPercent(item.since.net_pct)));
+  if (item.since) {
+    const traded = Number(item.since.trades) > 0;
+    head.append(el("span", `tree-result ${traded ? tone(item.since.net_pct) : "is-quiet"}`, traded ? signedPercent(item.since.net_pct) : "No trades yet"));
+  }
   if (item.retired_ms) head.append(el("span", "strategy-tag", "Taken down"));
   box.append(head);
   if (item.changes && item.changes.length) box.append(chips(item.changes, 3, "chips tree-changes"));
@@ -196,14 +199,14 @@ function showResult(result) {
     name.append(el("span", "result-key"), row.path ? link(row.path, row.name) : row.name);
     const figure = el("dd", row.pct === null ? "" : tone(row.pct), row.pct === null ? "Unavailable" : signedPercent(row.pct));
     box.append(name, figure);
+    if (row.detail) box.append(el("dd", "result-detail", row.detail));
     return box;
   }));
   const points = resultLines(result.lines);
   lines.querySelector(".line-this").setAttribute("points", points.this);
   lines.querySelector(".line-base").setAttribute("points", points.base);
   lines.querySelector(".line-hold").setAttribute("points", points.hold);
-  const stretch = `${day(result.from_ms)} to ${day(result.to_ms)}`;
-  $("result-when").textContent = `${result.window === "since" ? `${result.capped ? "Its last 90 days" : "Since it went up"}, ${stretch}` : `It went up less than an hour ago, so the last 30 days: ${stretch}`}. Rules replayed on the same prices from 100 USDC each. Not real trades.`;
+  $("result-when").textContent = resultWhen(result, day);
 }
 
 function showFamily(strategy) {
@@ -218,13 +221,13 @@ function showFamily(strategy) {
 }
 
 // The menus every preset offers, read once from the server for whichever editor opens first.
-let presetsRead = null;
-async function readPresets() {
-  if (!presetsRead) presetsRead = getConfig().then((config) => config.presets || []).catch((error) => {
-    presetsRead = null;
+let configRead = null;
+async function readConfig() {
+  if (!configRead) configRead = getConfig().catch((error) => {
+    configRead = null;
     throw error;
   });
-  return presetsRead;
+  return configRead;
 }
 
 /** Opens a maker in `section` (built once, on first open) from what `source()` gives. */
@@ -237,29 +240,31 @@ function bindMaker(button, section, body, error, source) {
     if (!opening) return;
     if (made) {
       section.scrollIntoView({ block: "start" });
-      made.focus();
+      if (!window.matchMedia("(pointer: coarse)").matches) made.focus();
       return;
     }
     error.hidden = true;
-    let presets;
+    let config;
     try {
-      presets = await readPresets();
+      config = await readConfig();
     } catch {
       error.textContent = "The menus cannot be read right now. Try again in a minute.";
       error.hidden = false;
       return;
     }
     const from = source();
+    const presets = config.presets || [];
     if (!presets.some((entry) => entry.id === from.preset && entry.tuning && entry.tuning.options)) {
       error.textContent = "This server does not offer that preset's menus any more.";
       error.hidden = false;
       return;
     }
     const { createFork } = await import("./fork.js");
-    made = createFork(body, { source: from, presets, signedIn: savedSession, signIn: signInHere, signOut: forgetSession });
+    made = createFork(body, { source: from, presets, testnet: config.network === "testnet", signedIn: savedSession, signIn: signInHere, signOut: forgetSession });
     section.scrollIntoView({ block: "start" });
-    made.focus();
+    if (!location.hash.startsWith("#draft=") && !window.matchMedia("(pointer: coarse)").matches) made.focus();
   };
+  if (location.hash.startsWith("#draft=")) button.click();
 }
 
 function bindFork(strategy) {
@@ -311,7 +316,8 @@ function showOneStrategy(strategy, refresh) {
   retired.hidden = !strategy.retired_ms;
   if (strategy.retired_ms) retired.textContent = `Its author took it down on ${day(strategy.retired_ms)}. Its page stays; it is no longer offered to apply.`;
   const apply = $("one-apply");
-  apply.href = `/?strategy=${strategy.id}`;
+  if (strategy.retired_ms) apply.removeAttribute("href");
+  else apply.href = `/?strategy=${strategy.id}`;
   apply.setAttribute("aria-disabled", String(Boolean(strategy.retired_ms)));
   $("one-rules").replaceChildren(...strategy.words.flatMap((row) => [el("dt", "", row.label), el("dd", "", row.value)]));
   showResult(strategy.result);

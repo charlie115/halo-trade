@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { authorFromQuery, chipOf, idFromPath, resultLines, resultView, shortAddress, signedPercent, strategyFromQuery, treeOf, withOwnLimits } from "../src/strategy-model.js";
+import { authorFromQuery, chipOf, idFromPath, resultLines, resultView, resultWhen, shortAddress, signedPercent, strategyFromQuery, treeOf, withOwnLimits } from "../src/strategy-model.js";
 
 test("a page path names a strategy only by its 16-character id", () => {
   assert.equal(idFromPath("/strategies/0123456789abcdef"), "0123456789abcdef");
@@ -72,18 +72,33 @@ test("a change is a chip of a few words, from the editor's own values", () => {
 });
 
 test("the result card says whether the change helped, against what, over which stretch", () => {
-  const result = (mine, theirs, window = "since") => ({
+  const result = (mine, theirs, window = "since", trades = [3, 2]) => ({
     window, base_name: "Quick exit trend", base_path: "/strategies/0123456789abcdef",
-    this: { net_pct: mine, hold_btc_pct: 3.2 }, base: { net_pct: theirs },
+    this: { net_pct: mine, hold_btc_pct: 3.2, trades: trades[0], max_drawdown_pct: 1.24 }, base: { net_pct: theirs, trades: trades[1], max_drawdown_pct: 0 },
   });
   const better = resultView(result(1.2, 0.4));
-  assert.equal(better.say, "Since it went up, its change did better than Quick exit trend.");
+  assert.equal(better.say, "Since it was published, its change did better than Quick exit trend.");
   assert.deepEqual(better.rows.map((row) => [row.key, row.pct]), [["this", 1.2], ["base", 0.4], ["hold", 3.2]]);
+  assert.deepEqual(better.rows.map((row) => row.detail), ["3 trades, fell at most 1.2%", "2 trades", null]);
   assert.equal(better.rows[1].path, "/strategies/0123456789abcdef");
   assert.equal(resultView(result(-1, 0.4, "recent")).say, "Over the last 30 days, its change did worse than Quick exit trend.");
-  assert.equal(resultView(result(0.41, 0.4)).say, "Since it went up, its change made about no difference against Quick exit trend.");
+  assert.equal(resultView(result(0.41, 0.4)).say, "Since it was published, its change made about no difference against Quick exit trend.");
+  // Nothing traded on either side: no comparison is drawn from two flat lines.
+  const quiet = resultView(result(0, 0, "since", [0, 0]));
+  assert.equal(quiet.say, "Since it was published, neither has traded, so the change has not shown yet.");
+  assert.deepEqual(quiet.rows.map((row) => row.detail), ["No trades", "No trades", null]);
+  assert.equal(resultView(result(0.5, 0, "since", [1, 0])).rows[0].detail, "1 trade, fell at most 1.2%");
   assert.equal(resultView({ error: "BACKTEST_UNAVAILABLE" }).kind, "error");
   assert.equal(resultView(null).kind, "none");
+});
+
+test("the line under the card says which prices were replayed, and why when not since publishing", () => {
+  const day = (ms) => `D${ms}`;
+  const tail = ". Rules replayed on the same prices from 100 USDC each. Not real trades.";
+  assert.equal(resultWhen({ window: "since", from_ms: 1, to_ms: 2 }, day), `Since it was published, D1 to D2${tail}`);
+  assert.equal(resultWhen({ window: "since", capped: true, from_ms: 1, to_ms: 2 }, day), `Its last 90 days, D1 to D2${tail}`);
+  assert.equal(resultWhen({ window: "recent", recent_because: "quiet", since_from_ms: 5, from_ms: 1, to_ms: 2 }, day), `Neither has traded since it was published on D5, so the last 30 days: D1 to D2${tail}`);
+  assert.equal(resultWhen({ window: "recent", recent_because: "new", from_ms: 1, to_ms: 2 }, day), `It was published less than an hour ago, so the last 30 days: D1 to D2${tail}`);
 });
 
 test("the three lines share one scale", () => {

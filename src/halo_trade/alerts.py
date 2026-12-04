@@ -43,6 +43,8 @@ MEANINGS: dict[str, tuple[str, str]] = {
     "app_backup_stale": ("앱 DB 백업이 3시간 넘게 안 됨", "거래는 영향 없음. app-backup 로그 확인 후 재시작"),
     "agent_no_decision": ("에이전트가 연달아 결정을 내지 못함", "LLM 키와 한도, 시장 데이터 확인"),
     "chain_throttled": ("Injective 노드가 요청을 제한함", "계속되면 HALO_CHAIN_RPS와 노드 상태 확인"),
+    "chain_stream_down": ("체인 스트림이 10분 넘게 끊김", "거래·감시는 계속됨(모든 조회를 직접 함). 조회가 늘어 노드 제한에 걸릴 수 있음. HALO_CHAIN_STREAM_GRPC와 노드 상태 확인"),
+    "inflow_check": ("다른 체인에서 가져오던 USDC가 확인되지 않음", "돈은 사용자 지갑이나 경로 서비스에 있음(우리가 맡은 적 없음). RUNBOOK의 가져오기 항목대로 양쪽 거래 기록 확인 후 사용자에게 안내"),
     "telegram_notice_dropped": ("사용자에게 보낼 텔레그램 알림을 버림", "봇과 텔레그램 상태 확인"),
 }
 MARKS = {"critical": "\U0001F534", "warning": "\U0001F7E1", "warn": "\U0001F7E1"}

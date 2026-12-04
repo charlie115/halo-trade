@@ -1,5 +1,5 @@
 import { Network, getNetworkEndpoints } from "@injectivelabs/networks";
-import { api, call, getCandles, getConfig, getStrategy, postBacktest, ApiError } from "./api.js";
+import { api, call, getCandles, getConfig, getMarketReadiness, getStrategy, postBacktest, ApiError } from "./api.js";
 import { fetchLatestBlock } from "./lcd.js";
 import { createBacktest, replayEquity } from "./backtest.js";
 import { aggregate, drawLadder, shape } from "./chart.js";
@@ -24,24 +24,57 @@ import {
 import { GuardError, assertChallengeMatches, identityFor, verifyServerConfig } from "./guard.js";
 import { bindThemeToggle } from "./theme-toggle.js";
 import { createChat } from "./chat.js";
+import { requestedView } from "./chat-navigation.js";
 import { createAgentVoice } from "./agent-voice.js";
 import { GROUPS, applyChoice, edited, everyLabel, fieldsFor, sanitize, stable } from "./tune.js";
 import { WHO, flowSteps } from "./flow.js";
-import { WalletError, connectWallet, ensureEvmChain, getProvider, personalSign, shortAddress, signTypedData } from "./wallet.js";
+import { WalletError, connectWallet, ensureEvmChain, getProvider, personalSign, readyWallet, reownOptions, shortAddress, signTypedData, walletAppName } from "./wallet.js";
+import { chooseWallet } from "./wallet-picker.js";
 import { broadcast, fetchAccount, fetchBankBalance, fetchBaseFee, fetchLatestHeight } from "./lcd.js";
 import { checkReceipt, txReader } from "./receipt.js";
 import { sealMark } from "./seal.js";
 import { rollText } from "./motion.js";
 import { fillWithSupport } from "./support.js";
 import { anchorDefinitions } from "./popover.js";
+import { forgetTrial, readTrial } from "./private-trial.js";
 import { createPublish } from "./publish.js";
+import { createBring, createBringCard } from "./bring.js";
 import { chipOf, strategyFromQuery, withOwnLimits } from "./strategy-model.js";
+import { createRounds } from "./rounds.js";
 
 const SESSION_KEY = "halo-trade-session";
 const TIMEOUT_BLOCKS = 600n;
 const STATUS_POLLS = 15;
 const STATUS_POLL_MS = 2000;
 const AGENT_POLL_MS = 20000;
+let bookCondition = null;
+let bookExpires = 0;
+let bookPending = false;
+let bookTimer = null;
+
+function marketWait() {
+  if (!bookCondition) return "";
+  if (bookCondition === "unknown" || Date.now() >= bookExpires) return "Waiting for fresh market prices.";
+  return bookCondition === "thin" ? "Waiting for more buyers and sellers near the current price." : "";
+}
+
+async function checkMarketReadiness() {
+  clearTimeout(bookTimer);
+  if (state.demo || state.config?.network !== "testnet" || document.hidden || bookPending) return;
+  bookPending = true;
+  const started = Date.now();
+  try {
+    const reading = await getMarketReadiness();
+    bookCondition = reading.book;
+    bookExpires = started + reading.valid_for_ms;
+  } catch {
+    bookCondition = "unknown";
+  } finally {
+    bookPending = false;
+    render();
+    if (!document.hidden) bookTimer = setTimeout(checkMarketReadiness, AGENT_POLL_MS);
+  }
+}
 const DEMO_REPLY_MS = 450; // the example answers from the page; the pause is the only thing that is acted
 const CANDLES_POLL_MS = 60000;
 const DAY_MS = 86_400_000;
@@ -104,6 +137,7 @@ const CODE_LINES = {
   TICKET_NOT_FOUND: "The order could not be found.",
   RATE_LIMITED: "Too many requests at that moment.",
   CHAIN_REJECTED: "Injective refused the order.",
+  SIGNER_BUSY: "Many orders were waiting to go out at that moment, so this trade was not opened.",
   STOP_FAILED_FLATTENED: "The stop-loss could not be set, so the trade was closed.",
   OUTCOME_UNKNOWN: "The order was sent; Injective has not confirmed it yet.",
   UNAUTHORIZED: "This wallet's access was not accepted.",
@@ -182,6 +216,7 @@ const state = {
   verified: false,
   userStatus: null,
   balance: 0,
+  walletUsdc: null,
   grantOk: false,
   grantExpiresMs: null,
   busy: false,
@@ -246,13 +281,14 @@ let agentVoice = null; // the agent's face and voice in the chat panel (agent-vo
 
 const COPY = {
   NO_WALLET: "No wallet found.",
-  NO_ACCOUNT: "MetaMask returned no account. Unlock MetaMask and try again.",
+  NO_ACCOUNT: "Unlock your wallet and try again.",
   CONNECT_REJECTED: "You closed the connection request. Try again.",
   SIGN_REJECTED: "You rejected the signature. Nothing was sent.",
-  SWITCH_REJECTED: "MetaMask must be on the network this signature uses. Accept the network switch and try again.",
-  WALLET_ERROR: "MetaMask returned an error. Try again, and reload the page if it keeps happening.",
-  REQUEST_PENDING: "MetaMask already has a request from this site waiting. Click the MetaMask icon in your browser bar, approve or reject it, then try again.",
+  SWITCH_REJECTED: "Accept the network switch in your wallet and try again.",
+  WALLET_ERROR: "Your wallet returned an error. Try again.",
+  REQUEST_PENDING: "Open your wallet and finish the waiting request, then try again.",
   NO_CHAIN_ACCOUNT: "This wallet has no Injective account yet. First send it your USDC and a little INJ (for network fees).",
+  NO_CHAIN_ACCOUNT_PAID: "This wallet has no Injective account yet. Bring or send USDC to it first; the network fees are on us.",
   LCD_ERROR: "Could not reach the Injective network. Check your connection and try again.",
   TX_FAILED: "Injective rejected it. Nothing moved except the network fee, if any.",
   NONCE_INVALID: "That request expired. Try again.",
@@ -262,7 +298,9 @@ const COPY = {
   OVER_MAX_DEPOSIT: "Your trading account is over the deposit limit. Withdraw the extra to continue.",
   BELOW_MIN_DEPOSIT: "Your trading account is under the minimum deposit. Add USDC in step 2 to continue.",
   GRANT_MISSING: "Trading access is not active yet. Allow it in step 3, then try again.",
+  IN_ROUNDS: "This wallet is in the hourly rounds. Leave them in the round card first: the agent and the rounds never trade one wallet.",
   USERS_FULL: "All wallet slots are full. Check back later.",
+  NOT_INVITED: "This site is invite only, and this wallet is not on the list.",
   USER_NOT_FOUND: "No account exists for this wallet yet. Finish the four steps first.",
   BAD_STATE: "That action does not apply to this wallet right now. Reload and check its status.",
   CHAIN_UNAVAILABLE: "The server could not reach Injective. Try again in a minute.",
@@ -354,7 +392,7 @@ function showErrorDetail(el, error) {
   }
   box.hidden = false;
   box.open = false;
-  box.querySelector("p").textContent = `MetaMask code ${detail.code || "none"}${detail.message ? `: ${detail.message}` : ""}`;
+  box.querySelector("p").textContent = `Wallet code ${detail.code || "none"}${detail.message ? `: ${detail.message}` : ""}`;
 }
 
 function showNote(name, text) {
@@ -374,6 +412,7 @@ function saveSession() {
 function clearSession() {
   state.session = null;
   state.verified = false;
+  if (bring) bring.update();
   try {
     sessionStorage.removeItem(SESSION_KEY);
   } catch {
@@ -405,6 +444,7 @@ function setBusy(busy) {
   lockTune(busy);
   syncStart();
   if (chat) chat.sync(); // after every button was switched back on, the chat sets its own again
+  if (bring) bring.sync();
   if (agentVoice) agentVoice.sync();
 }
 
@@ -466,6 +506,48 @@ let dashPublish = null;
 
 function signedIn() {
   return state.verified && state.session && !state.demo && !state.sessionLost ? { eth: state.eth, session: state.session } : null;
+}
+
+// "Bring USDC from another chain", in the deposit step, when the server offers it (config.bridge).
+let bring = null;
+
+function bindBring() {
+  bring = createBring($("bring"), {
+    who: () => (state.config && state.config.bridge ? signedIn() : null),
+    // What the wallet on Injective still lacks for the smallest deposit. Null until both balances were read.
+    lacking: () => (state.equityRead && state.walletUsdc !== null ? Math.max(0, Number(state.config.min_deposit_usd) - state.balance - state.walletUsdc) : null),
+    // What the trading account still has room for, less what already waits in the wallet: an amount when nothing is lacking.
+    room: () => (state.equityRead ? Math.max(0, Number(state.config.max_deposit_usd) - state.balance - (state.walletUsdc || 0)) : 0),
+    onLacking: (yes) => stepEl("deposit").classList.toggle("lacks-funds", yes),
+    onArrived: async (transfer) => {
+      await refreshWalletBalance();
+      const room = Number(state.config.max_deposit_usd) - state.balance;
+      const arrived = Math.floor(Math.min(Number(transfer.amount_out), room) * 100) / 100;
+      if (!$("amount-input").value && arrived > 0) $("amount-input").value = String(arrived);
+    },
+  });
+}
+
+// The chat's card for a transfer in (assistant's propose_bring): the same transfer as the block, and
+// once it has arrived, the deposit into the trading account, signed like the Deposit button's.
+function bringCard(wanted) {
+  if (!bring || state.demo) return null;
+  return createBringCard(bring, wanted, {
+    depositable: (arrived) => Math.floor(Math.min(arrived, Number(state.config.max_deposit_usd) - state.balance) * 100) / 100,
+    deposit: async (usd) => {
+      try {
+        await depositUsd(String(usd));
+      } catch (error) {
+        throw new Error(txMessage(error));
+      }
+      render();
+    },
+    open: () => {
+      openDeposit();
+      $("bring").open = true;
+      $("bring").scrollIntoView({ block: "center" });
+    },
+  });
 }
 
 function bindPublish() {
@@ -962,28 +1044,32 @@ function tradeRow(trade) {
   // Worked out from the change in equity, so a deposit during the trade moves it: never exact.
   const tone = hasResult ? toneOf(trade.pnl_usd) : "";
   const result = node("span", `trade-result${tone ? ` ${tone}` : ""}`, hasResult ? `≈ ${signedMoney(trade.pnl_usd)}` : "Result unavailable");
-  const prices = known(trade.entry_price) ? `${price(trade.entry_price)} → ${known(trade.exit_price) ? `≈\u00a0${price(trade.exit_price)}` : "exit unavailable"}` : "";
-  // One line each: how it ended, how long it was held, where it went in and out.
-  const meta = node("p", "trade-meta");
-  const gap = () => node("span", "visually-hidden", " · ");
-  const path = node("span", "trade-path", prices);
-  meta.append(node("span", "trade-reason", closeReasonLine(trade)), gap(), node("span", "trade-held", duration(trade.closed_ms - trade.opened_ms)), gap(), path);
+  const details = node("details", "trade-details");
+  const summary = node("summary", "trade-preview");
+  const direction = node("span", "trade-side", side);
+  if (["long", "short"].includes(trade.side)) direction.dataset.side = trade.side;
+  summary.append(direction, node("span", "trade-reason", closeReasonLine(trade)), result);
+  const meta = node("div", "trade-meta");
+  meta.append(timeNode(trade.closed_ms));
+  if (known(trade.quantity)) meta.append(node("span", "", `${side} ${quantity(trade.quantity)} ${asset()}`));
+  meta.append(node("span", "trade-held", `Held ${duration(trade.closed_ms - trade.opened_ms)}`));
+  const entry = known(trade.entry_price) ? price(trade.entry_price) : "entry unavailable";
+  const exit = known(trade.exit_price) ? `≈ ${price(trade.exit_price)}` : "exit unavailable";
+  meta.append(node("span", "trade-path", `Entry → exit  ${entry} → ${exit}`));
+  const chart = node("a", "trade-open", "Show on chart");
+  chart.href = "#chart";
+  meta.append(chart);
   const url = explorerUrl(trade.tx_hash);
   if (url) {
-    const link = node("a", "trade-link", "↗");
+    const link = node("a", "trade-link", "View on Injective ↗");
     link.href = url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.title = "View on Injective";
     link.setAttribute("aria-label", "View on Injective");
-    path.append(" ", link);
+    meta.append(link);
   }
-  // The trade's name opens it on the chart (so does a click anywhere on the row).
-  const sideNode = node("a", "trade-side trade-open", known(trade.quantity) ? `${side} ${quantity(trade.quantity)} ${asset()}` : side);
-  sideNode.href = "#chart";
-  sideNode.title = "Show on the chart";
-  if (trade.side === "long" || trade.side === "short") sideNode.dataset.side = trade.side;
-  item.append(timeNode(trade.closed_ms), sideNode, meta, result);
+  details.append(summary, meta);
+  item.append(details);
   return item;
 }
 
@@ -993,7 +1079,7 @@ function renderTrades(trades) {
   setText($("trades-count"), "");
   // The four numbers over the list. Results are worked out from equity, so the sum is approximate too.
   $("trades-stats").hidden = trades.length === 0;
-  $("trades-head").hidden = trades.length === 0;
+  $("trade-totals").hidden = trades.length === 0;
   if (trades.length) {
     const results = trades.filter((trade) => known(trade.pnl_usd)).map((trade) => Number(trade.pnl_usd));
     const net = results.reduce((sum, value) => sum + value, 0);
@@ -1008,7 +1094,53 @@ function renderTrades(trades) {
   const key = JSON.stringify(trades);
   if (state.tradesKey === key) return;
   state.tradesKey = key;
-  $("trades-list").replaceChildren(...trades.map(tradeRow));
+  const list = $("trades-list");
+  const expanded = new Set([...list.querySelectorAll("details[open]")].map((el) => el.parentElement.dataset.key));
+  list.replaceChildren(...trades.map((trade) => {
+    const row = tradeRow(trade);
+    row.firstElementChild.open = expanded.has(row.dataset.key);
+    return row;
+  }));
+}
+
+// The normal step states remain the source of truth. On a phone, only the first
+// unfinished step is expanded. Wallet details and recovery actions stay reachable.
+function renderGuidedSetup() {
+  const layout = $("layout");
+  const steps = [...$("steps").children];
+  const current = steps.find((step) => ["active", "blocked"].includes(step.dataset.state));
+  const guided = state.verified && !state.demo && !state.revoked && !state.chainRevokeOffer && !hasStarted() && Boolean(current);
+  layout.classList.toggle("guided", guided);
+  const previous = $("steps").querySelector(".current-step");
+  const follow = guided && previous && previous !== current && previous.contains(document.activeElement) &&
+    window.matchMedia("(max-width: 40rem)").matches;
+  for (const step of steps) step.classList.toggle("current-step", guided && step === current);
+  if (follow) {
+    const heading = current.querySelector("h2");
+    heading.tabIndex = -1;
+    heading.focus();
+  }
+  if (!guided) return;
+  const gap = Math.max(0, Number(state.config.min_deposit_usd) - state.balance);
+  const needFunds = current === stepEl("deposit") && state.config.network === "testnet" &&
+    state.equityRead && state.walletUsdc !== null && state.walletUsdc < gap;
+  layout.classList.toggle("needs-test-funds", needFunds);
+  layout.classList.toggle("excess-funds", current.dataset.state === "blocked" || state.overLimit);
+  $("funding-gap").hidden = !needFunds;
+  if (needFunds) setText($("funding-gap"), `You'll need ${formatUsdc(gap - state.walletUsdc)} more in your wallet.`);
+  const incoming = state.incoming;
+  const loaded = incoming?.preset && !incoming.retired_ms && incoming.preset === chosenPreset() &&
+    stable(incomingTuning()) === stable(chosenTuning());
+  layout.classList.toggle("with-draft", Boolean(loaded));
+  $("guided-review").hidden = !loaded;
+  $("guided-source").hidden = !loaded || current === stepEl("strategy");
+  if (loaded) setText($("guided-source"), incoming.name);
+  if (loaded) {
+    const changes = [...$("apply-changes").children].map((chip) => chip.textContent);
+    setText($("guided-review"), [incoming.name, ...changes].join(" · "));
+  }
+  const name = ["Wallet", "Funds", "Permission", "Strategy"][steps.indexOf(current)];
+  setText($("setup-progress"), `Step ${steps.indexOf(current) + 1} of ${steps.length} · ${name}`);
 }
 
 function renderSetup(dashboard) {
@@ -1058,6 +1190,7 @@ function openDecisions(event) {
   showView("chart");
   render();
   window.scrollTo(0, 0);
+  $("chart-history").open = true;
   $("agent-decisions").scrollIntoView({ block: "nearest" });
 }
 
@@ -2031,6 +2164,7 @@ function selectMove(key, { reveal = true } = {}) {
   const details = $("decisions-list").querySelector(`details${selector}`);
   markSelected();
   if (details) {
+    $("chart-history").open = true;
     details.open = true;
     if (reveal) revealRow(details.closest(".decision"));
     return;
@@ -2057,7 +2191,7 @@ function openTrade(trade) {
 }
 
 function onTradesClick(event) {
-  if (event.target.closest(".trade-link")) return; // "View on Injective" goes where it says
+  if (!event.target.closest(".trade-open")) return;
   const row = event.target.closest(".trade");
   if (!row || !state.agent) return;
   const trade = state.agent.trades.find((item) => tradeKey(item) === row.dataset.key);
@@ -2163,7 +2297,13 @@ function renderWaiting(agent, position) {
   const box = $("waiting");
   const latest = agent.decisions.find((decision) => decision.code !== "NO_CHANGE");
   const setup = !position && !agent.position_unavailable && isRunning() && latest && latest.snapshot ? latest.snapshot.setup : null;
-  box.hidden = !setup;
+  const market = !position && !agent.position_unavailable && isRunning() && !agent.halted_by_operator ? marketWait() : "";
+  box.hidden = !setup && !market;
+  if (market) {
+    setText($("waiting-title"), market);
+    $("waiting-list").replaceChildren();
+    return;
+  }
   if (!setup) return;
   const failing = (setup.checks || []).filter((check) => check.ok === false).length;
   setText($("waiting-title"), setup.ready ? "The rules allow a trade; the AI decides." : failing ? "Waiting for the rules to line up" : "Waiting for a trade signal");
@@ -2208,22 +2348,32 @@ function agentSentence(agent) {
     if (!position) return `${why || "I'm stopped."} Nothing is open.`;
     return `${why || "I'm stopped."} Your ${position.side} from ${price(position.entry_price)} is still open${stop ? `, with its stop-loss at ${stop}` : ", with no stop-loss"}.`;
   }
+  if (!position && chainHalted()) return "I'm waiting for Injective to make blocks again.";
+  if (!position && state.accessEnded) return "I need trading access before I can open a trade.";
   if (agent.position_unavailable) return "I couldn't read your position just now. I'll look again at the next check.";
+  const recent = agent.decisions[0];
+  if (!position && recent?.code === "OUTCOME_UNKNOWN") return CODE_LINES.OUTCOME_UNKNOWN;
+  if (!position && recent?.outcome === "rejected" && recent.code !== "SETUP_NOT_MET") {
+    return CODE_LINES[recent.code] || OUTCOME_LINES.rejected;
+  }
   if (!agent.position && checkTrouble(agent) === "failed") return "My last check of the market failed. I'll try again at the next one.";
+  if (!position && recent?.outcome === "skipped" && CODE_LINES[recent.code]) return CODE_LINES[recent.code];
+  if (!position && marketWait()) return marketWait();
   if (position) {
     const opening = `I'm holding a ${position.side} from ${price(position.entry_price)}.`;
     if (!stop) return `${opening} Its stop-loss is not in place yet.`;
     return take ? `${opening} I'll get out at ${stop} or ${take}.` : `${opening} I'll get out at ${stop}, or when my exit rule says so.`;
   }
-  const latest = agent.decisions.find((decision) => decision.snapshot && decision.snapshot.setup);
+  const latest = recent?.snapshot?.setup ? recent : null;
   const checks = latest ? (latest.snapshot.setup.checks || []).filter((check) => CHECK_LABELS[check.id] && check.ok !== null && check.ok !== undefined) : [];
+  if (recent?.outcome === "hold" && latest === recent && latest.snapshot.setup.ready) return "The rules allowed a trade, but I chose to wait.";
   if (latest && latest.snapshot.setup.ready) return `My rules line up for a ${latest.snapshot.setup.side || "trade"}. I'm deciding whether to take it.`;
   if (checks.length) {
-    const passing = checks.filter((check) => check.ok).length;
-    return `I'm watching ${asset()}. ${passing} of my ${checks.length} checks pass, so no trade yet.`;
+    const missing = checks.find((check) => check.ok === false);
+    if (missing) return `I'm waiting for the ${CHECK_LABELS[missing.id].label.toLowerCase()} to match your rules.`;
   }
   // When the first check is due is on the status line above: the sentence says only what it does.
-  return `I'm watching ${asset()}.`;
+  return agent.last_checked_ms ? `I'm waiting for a ${asset()} signal that fits your rules.` : "I'm waiting for the first strategy check.";
 }
 
 // ---- The moment card: the trade that just ended, or the agent's first trade, shown once per wallet.
@@ -2703,6 +2853,10 @@ function renderAgent() {
   $("dash-skeleton").hidden = lost || agent !== null || Boolean(state.agentReadFailed);
   renderResult(shown ? agent.performance : null);
   $("agent-say").hidden = !shown;
+  if (!shown) {
+    $("first-wait").hidden = true;
+    $("headline").classList.remove("before-first-trade");
+  }
   $("agent-facts").hidden = !shown;
   $("agent-decisions").hidden = !shown;
   renderDashFlow(shown ? agent : null);
@@ -2755,7 +2909,16 @@ function renderAgent() {
     renderPosition(agent);
     renderNow(agent);
     renderMoment(agent);
-    setText($("agent-say"), agentSentence(agent));
+    const firstWait = !state.demo && running && !position && !agent.trades.length &&
+      !agent.decisions.some((decision) => decision.outcome === "entered");
+    $("first-wait").hidden = !firstWait;
+    $("headline").classList.toggle("before-first-trade", firstWait);
+    const sentence = agentSentence(agent);
+    setText($("agent-say"), sentence);
+    const latest = agent.decisions.find((decision) => decision.code !== "NO_CHANGE");
+    const why = latest && (CODE_LINES[latest.code] || latest.reason || OUTCOME_LINES[latest.outcome]);
+    const label = latest && (OUTCOME_LABELS[latest.outcome] || "Checked");
+    setText($("chart-decision-line"), latest ? [label, why].filter(Boolean).join(" · ") : emptyDecisions(agent, "The first check shows here."));
   }
   renderRule(shown ? agent : null);
 
@@ -2807,11 +2970,16 @@ function render() {
   if (!config) return;
   const existing = state.userStatus === "active" || state.userStatus === "paused";
   const connected = Boolean(state.eth);
+  const marketNote = $("setup-market-note");
+  marketNote.hidden = existing || !state.verified || state.demo || !marketWait();
+  if (!marketNote.hidden) setText(marketNote, marketWait());
+  $("test-funds").hidden = state.demo || config.network !== "testnet" || !state.verified;
 
   // Once a wallet is connected, a phone shows the steps, not the pitch above them (CSS).
   $("layout").classList.toggle("connected", connected);
 
   // Step 1
+  $("invite-note").hidden = !config.invite_only;
   $("connect-info").hidden = !connected;
   $("connect-btn").hidden = connected;
   $("prove-btn").hidden = !connected || state.verified;
@@ -2888,10 +3056,12 @@ function render() {
   $("revoke-confirm").hidden = !existing || state.revoked || !state.revokeAsk;
   renderRevokedPosition();
   renderApply();
+  renderGuidedSetup();
   if (dashPublish) dashPublish.refresh();
   if (state.demo) lockDemo();
   if (chat) chat.sync();
   if (agentVoice) agentVoice.sync(); // the face follows the sign-in: shown, hidden, first loaded
+  if (rounds) rounds.sync();
   syncLive();
 }
 
@@ -2951,12 +3121,19 @@ async function refreshStatus() {
 
 async function refreshWalletBalance() {
   if (!state.inj) return;
+  const address = state.inj;
   try {
-    const amount = await fetchBankBalance(state.rest, state.inj, state.config.market.quote_denom);
-    $("wallet-usdc").textContent = formatUsdc(fromBaseUnits(amount, USDC_DECIMALS));
+    const amount = await fetchBankBalance(state.rest, address, state.config.market.quote_denom);
+    if (address !== state.inj) return;
+    state.walletUsdc = Number(fromBaseUnits(amount, USDC_DECIMALS));
+    $("wallet-usdc").textContent = formatUsdc(state.walletUsdc);
   } catch {
+    if (address !== state.inj) return;
+    state.walletUsdc = null;
     $("wallet-usdc").textContent = "Could not read";
   }
+  renderGuidedSetup();
+  if (bring) bring.update();
 }
 
 function isSessionEnd(error) {
@@ -2965,6 +3142,7 @@ function isSessionEnd(error) {
 
 function sessionEnded() {
   state.sessionLost = !$("agent").hidden;
+  if (bring) bring.update();
   // "Sign in again" is on the overview; any other page would be left empty, with no way on.
   if (state.sessionLost && state.view !== "overview") {
     state.view = "overview";
@@ -3194,9 +3372,18 @@ async function pollAgent() {
 
 function adoptAddress(eth) {
   const identity = identityFor(eth);
+  watchWalletAccounts();
+  if (state.eth !== eth) {
+    state.walletUsdc = null;
+    $("waiting-more").setAttribute("aria-expanded", "false");
+    $("view-overview").classList.remove("waiting-expanded");
+    $("setup-details").setAttribute("aria-expanded", "false");
+    $("layout").classList.remove("setup-details-open");
+  }
   state.eth = eth;
   state.identity = identity;
   state.inj = identity.inj;
+  setText($("funds-feedback"), "");
   state.sub = identity.sub;
   bindText("eth", eth);
   bindText("inj", state.inj);
@@ -3212,13 +3399,14 @@ async function challengeFor(action, preset, tuning) {
 
 async function onConnect() {
   showError("connect", "");
+  const id = strategyFromQuery(location.search);
+  if (!await chooseWallet(id ? `/?strategy=${id}` : "/")) return;
   setBusy(true);
   try {
     const eth = await connectWallet();
     adoptAddress(eth);
   } catch (error) {
     showError("connect", message(error, COPY.WALLET_ERROR), undefined, error);
-    if (error instanceof WalletError && error.code === "NO_WALLET") $("no-wallet").hidden = false;
   } finally {
     setBusy(false);
   }
@@ -3227,7 +3415,7 @@ async function onConnect() {
 async function signIn() {
   const info = await challengeFor("onboard");
   const signature = await personalSign(state.eth, info.message);
-  const proof = await api.verify(state.eth, signature);
+  const proof = await api.verify(state.eth, signature, walletAppName());
   Object.assign(state, {
     session: proof.session, sessionExpires: proof.expires_ms, verified: true, userStatus: proof.user_status,
     chainRevokeOffer: false, sessionLost: false,
@@ -3279,7 +3467,7 @@ async function onProve() {
   }
 }
 
-// Sign one Injective transaction with MetaMask and wait until it lands in a block.
+// Sign one Injective transaction with the wallet and wait until it lands in a block.
 async function sendTx(msgs, gas) {
   const { checked, eth, inj, rest } = state;
   await ensureEvmChain(checked.evmChainId);
@@ -3291,19 +3479,36 @@ async function sendTx(msgs, gas) {
   } catch {
     throw new WalletError("LCD_ERROR");
   }
-  if (!account) throw new WalletError("NO_CHAIN_ACCOUNT");
+  if (!account) throw new WalletError(state.config && state.config.fee_payer ? "NO_CHAIN_ACCOUNT_PAID" : "NO_CHAIN_ACCOUNT");
 
   const fee = feeFor(gas, baseFee);
   const timeoutHeight = height + TIMEOUT_BLOCKS;
-  const typedData = buildTypedData({
+  const typed = (withFee) => buildTypedData({
     msgs,
     chainId: checked.chainId,
     evmChainId: checked.evmChainId,
     accountNumber: account.accountNumber,
     sequence: account.sequence,
     timeoutHeight,
-    fee,
+    fee: withFee,
   });
+  // Where the site pays the fee (gas.py), it signs the typed data as the payer before the wallet is
+  // asked, so a refusal costs no prompt: the wallet then pays from its own INJ, as before.
+  let typedData = typed(fee);
+  let feePayer = null;
+  let feePayerSig = null;
+  const payer = state.config && state.config.fee_payer && state.session ? state.config.fee_payer : null;
+  if (payer) {
+    const offered = typed({ ...fee, feePayer: payer });
+    try {
+      feePayerSig = (await api.gas(eth, state.session, offered)).signature;
+      feePayer = payer;
+      typedData = offered;
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      console.warn("the site did not pay this fee:", error.code);
+    }
+  }
   const signature = await signTypedData(eth, typedData);
   const txRaw = await assembleTx({
     msgs,
@@ -3316,6 +3521,8 @@ async function sendTx(msgs, gas) {
     typedData,
     signature,
     accountPubKeyBase64: account.pubKey && account.pubKey.key ? account.pubKey.key : null,
+    feePayer,
+    feePayerSig,
   });
   return broadcast(rest, txRaw);
 }
@@ -3332,7 +3539,11 @@ async function pollStatus(until) {
 }
 
 function amountFromInput() {
-  const raw = $("amount-input").value;
+  return depositBase($("amount-input").value);
+}
+
+// A deposit's amount in base units, checked against the account's limits.
+function depositBase(raw) {
   const base = toBaseUnits(raw, USDC_DECIMALS);
   if (base === null) throw new WalletError("AMOUNT_INVALID");
   if (base === 0n) throw new WalletError("AMOUNT_ZERO");
@@ -3345,9 +3556,23 @@ function amountFromInput() {
 async function onDeposit() {
   showError("deposit", "");
   showNote("deposit", "");
+  try {
+    const landed = await depositUsd($("amount-input").value);
+    $("amount-input").value = "";
+    if (landed === false) showError("deposit", "The deposit was sent but your balance has not updated yet. Wait a moment and reload.");
+    if (landed === null) showNote("deposit", "Deposit confirmed on chain. Reload and sign in again to see your new balance.");
+  } catch (error) {
+    showError("deposit", txMessage(error), undefined, error);
+  }
+}
+
+/** Deposits this many USDC from the wallet on Injective into the trading account, signed by the
+ * wallet. Resolves with whether the balance showed it (null: confirmed, not yet read); throws as the
+ * wallet or the chain refused. The Deposit button and the chat's card both come here. */
+async function depositUsd(raw) {
   setBusy(true);
   try {
-    const amount = amountFromInput();
+    const amount = depositBase(raw);
     const before = state.balance;
     const msg = buildDepositMsg({
       injAddress: state.inj,
@@ -3356,13 +3581,9 @@ async function onDeposit() {
       amount: amount.toString(),
     });
     await sendTx(msg, GAS_DEPOSIT);
-    $("amount-input").value = "";
     const landed = await pollStatus(() => state.balance > before);
-    if (landed === false) showError("deposit", "The deposit was sent but your balance has not updated yet. Wait a moment and reload.");
-    if (landed === null) showNote("deposit", "Deposit confirmed on chain. Reload and sign in again to see your new balance.");
     await refreshWalletBalance();
-  } catch (error) {
-    showError("deposit", txMessage(error), undefined, error);
+    return landed;
   } finally {
     setBusy(false);
   }
@@ -3569,11 +3790,16 @@ function hasStartedBefore() {
 
 async function readIncoming() {
   const id = strategyFromQuery(window.location.search);
-  if (!id) return;
-  try {
-    state.incoming = await getStrategy(id);
-  } catch (error) {
-    state.incoming = { failed: error instanceof ApiError && error.code === "NOT_FOUND" ? "gone" : "unread" };
+  const trial = new URLSearchParams(location.search).get("trial");
+  if (trial) {
+    state.incoming = (state.config.network === "testnet" && readTrial(trial, state.config.presets)) || { failed: "draft" };
+  } else {
+    if (!id) return;
+    try {
+      state.incoming = await getStrategy(id);
+    } catch (error) {
+      state.incoming = { failed: error instanceof ApiError && error.code === "NOT_FOUND" ? "gone" : "unread" };
+    }
   }
   loadIncoming();
   render();
@@ -3584,6 +3810,7 @@ function incomingTuning() {
   const { incoming } = state;
   const spec = incoming && incoming.preset ? tuningSpec(incoming.preset) : null;
   if (!spec) return null;
+  if (incoming.privateOwner && (!state.verified || incoming.privateOwner.toLowerCase() !== state.eth?.toLowerCase())) return null;
   const own = state.agent && state.agent.tuning ? state.agent.tuning : state.tuning[chosenPreset()] || null;
   return sanitize(spec, withOwnLimits(incoming.rules, own, spec.defaults));
 }
@@ -3607,6 +3834,8 @@ function loadIncoming() {
 function dismissIncoming() {
   state.incoming = null;
   const url = new URL(window.location.href);
+  if (url.searchParams.has("trial")) forgetTrial(url.searchParams.get("trial"));
+  url.searchParams.delete("trial");
   url.searchParams.delete("strategy");
   window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   render();
@@ -3619,6 +3848,17 @@ function renderApply() {
   if (card.hidden) return;
   const go = $("apply-go");
   const note = $("apply-note");
+  setText($("apply-title"), incoming.privateOwner || incoming.failed === "draft" ? "Your private test" : "Apply a strategy");
+  if (incoming.failed === "draft") {
+    setText($("apply-link"), "Find a strategy");
+    $("apply-link").href = "/strategies";
+    setText($("apply-by"), "");
+    $("apply-changes").replaceChildren();
+    setText(note, "This draft belongs to its original wallet tab. Open it there or make a new version.");
+    go.hidden = true;
+    $("apply-caution").hidden = true;
+    return;
+  }
   if (incoming.failed) {
     setText($("apply-link"), incoming.failed === "gone" ? "That strategy is not here" : "The strategy could not be read");
     $("apply-link").href = "/strategies";
@@ -3631,23 +3871,27 @@ function renderApply() {
   }
   setText($("apply-link"), incoming.name);
   $("apply-link").href = incoming.path;
-  setText($("apply-by"), `By ${shortAddress(incoming.author)}, made from ${incoming.preset_name}`);
+  setText($("apply-by"), incoming.privateOwner ? "Your edited rules · Unpublished" : `By ${shortAddress(incoming.author)}, made from ${incoming.preset_name}`);
   // What makes it this strategy, as chips: what it changed from where it came from.
   const own = incoming.from_parent || incoming.changes || [];
   const key = JSON.stringify(own);
   if ($("apply-changes").dataset.key !== key) {
     $("apply-changes").dataset.key = key;
-    $("apply-changes").replaceChildren(...own.map((change) => node("li", "chip", chipOf(change))));
+    $("apply-changes").replaceChildren(...own.map((change) => node("li", "chip", incoming.privateOwner ? change.chip : chipOf(change))));
   }
   loadIncoming();
   const started = state.verified && hasStartedBefore();
-  const applied = state.incomingApplied === incoming.id;
-  go.hidden = Boolean(incoming.retired_ms) || !started || applied;
+  const wrongWallet = incoming.privateOwner && state.eth && incoming.privateOwner.toLowerCase() !== state.eth.toLowerCase();
+  const runningTrial = incoming.privateOwner && isRunning() && state.agent?.preset === incoming.preset &&
+    stable(state.agent.tuning) === stable(incomingTuning());
+  const applied = state.incomingApplied === incoming.id || runningTrial;
+  go.hidden = Boolean(wrongWallet || incoming.retired_ms) || !started || applied;
   setText(go, isRunning() ? "Switch my agent to it" : "Start my agent with it");
   go.disabled = state.busy || !state.config.agent_available;
   $("apply-caution").hidden = go.hidden;
   let text;
-  if (incoming.retired_ms) text = "Its author took it down. It is no longer offered to apply.";
+  if (wrongWallet) text = "Reconnect the wallet that prepared this test.";
+  else if (incoming.retired_ms) text = "Its author took it down. It is no longer offered to apply.";
   else if (applied) text = "Your agent now runs it, with your own limits.";
   else if (!state.verified) text = "Sign in with your wallet below. Your own limits stay as they are.";
   else if (started) text = "Your limits stay as they are: only the rules change. Your wallet asks you to sign the new settings.";
@@ -3702,6 +3946,27 @@ function chatAvailable() {
 // A reply that says the chat acted (HALO_CHAT_ACTS) is followed by a fresh read of the account, so
 // the dashboard shows the position, the settings or the stop the reply speaks of.
 async function sendChat(text) {
+  const view = requestedView(text);
+  if (view) {
+    if (state.chartExpanded) setExpanded(false);
+    showView(view);
+    render();
+    chat.revealView();
+    agentVoice?.compact();
+    window.scrollTo(0, 0);
+    const lang = /[가-힣]/u.test(text) ? "ko" : "en";
+    const fallback = { reply: lang === "ko" ? "여기서 볼 수 있어요." : "Here you go.", emotion: "neutral" };
+    const voice = agentVoice?.request();
+    if (!state.demo && voice?.speak) {
+      try {
+        return await api.voiceChat(state.eth, state.session, text, { ...voice, lang, opened_view: view });
+      } catch (error) {
+        if (isSessionEnd(error)) throw error;
+        // The page is already open, even when its spoken acknowledgement is unavailable.
+      }
+    }
+    return fallback;
+  }
   if (!state.demo) {
     const body = await api.voiceChat(state.eth, state.session, text, agentVoice ? agentVoice.request() : {});
     if (Array.isArray(body.acted) && body.acted.length) refreshAgent().catch(() => {});
@@ -3774,6 +4039,7 @@ function bindChat() {
     send: sendChat,
     history: () => api.chatHistory(state.eth, state.session),
     apply: applyProposal,
+    bringCard,
     explain: chatError,
     ended: chatSessionEnded,
     spoke: (body, el) => agentVoice?.spoke(body, el),
@@ -3816,6 +4082,7 @@ function abilitiesText() {
       `I trade only ${ticker}, sized inside your limits, and every position gets a stop-loss on Injective.`,
       "I read your account, my own trades and the market, and I tell you here when I open or close something on my own.",
       "The one thing I can't do is withdraw or move your funds: my access has no such permission.",
+      ...(!state.demo && state.config && state.config.bridge ? ["To bring funds from another chain, ask me: I put a card here with the cost, and your wallet signs it."] : []),
     ].join("\n\n");
   }
   const reads = "I read your account, my own trades and the market.";
@@ -3823,6 +4090,7 @@ function abilitiesText() {
     state.demo ? `Your own agent works just like me. ${reads}` : reads,
     `On Injective I can do two things, and only on ${ticker}: place an order and cancel one, always with a stop-loss and inside the limits you signed.`,
     "I can't withdraw, send or move your funds, and I can't change my own settings: a change I suggest applies only when you sign it with your wallet.",
+    ...(state.config && state.config.bridge ? ["Ask me to bring funds from another chain and I put a card here with the cost: your wallet signs the transfer, and then the deposit."] : []),
     "I keep a note only when you ask me to. Stop agent and Close position on the dashboard are yours.",
   ].join("\n\n"); // the chat keeps line breaks: one short paragraph each
 }
@@ -4188,6 +4456,7 @@ function renderAmountChips() {
   const low = Number(state.config.min_deposit_usd);
   const high = Number(state.config.max_deposit_usd);
   if (!(low > 0) || !(high >= low)) return;
+  $("amount-input").placeholder = String(low);
   const amounts = [...new Set([low, 100, high])].filter((value) => value >= low && value <= high).sort((a, b) => a - b);
   $("amount-chips").replaceChildren(...amounts.map((value) => {
     const chip = node("button", "amount-chip", `${value} USDC`);
@@ -4225,10 +4494,28 @@ function renderPresets() {
 }
 
 function bindEvents() {
+  $("test-funds").addEventListener("click", async (event) => {
+    const copy = event.target.closest("[data-copy-funds]");
+    if (!copy || !state.verified) return;
+    const address = copy.dataset.copyFunds === "eth" ? state.eth : state.inj;
+    try {
+      await navigator.clipboard.writeText(address);
+      setText($("funds-feedback"), "Address copied");
+    } catch {
+      setText($("funds-feedback"), address);
+    }
+  });
+  $("funds-recheck").addEventListener("click", async () => {
+    $("funds-recheck").disabled = true;
+    await refreshWalletBalance();
+    setText($("funds-feedback"), $("wallet-usdc").textContent);
+    $("funds-recheck").disabled = false;
+  });
   bindThemeToggle();
   anchorDefinitions();
   bindBacktests();
   bindPublish();
+  bindBring();
   $("apply-go").addEventListener("click", applyIncoming);
   $("apply-dismiss").addEventListener("click", dismissIncoming);
   document.querySelectorAll("[data-toggle]").forEach((toggle) => {
@@ -4269,6 +4556,20 @@ function bindEvents() {
   });
   document.querySelectorAll(".chart-sources button").forEach((button) => {
     button.addEventListener("click", () => setCandleSource(button.dataset.source));
+  });
+  $("setup-details").addEventListener("click", () => {
+    renderGuidedSetup();
+    const open = $("layout").classList.toggle("setup-details-open");
+    $("setup-details").setAttribute("aria-expanded", String(open));
+  });
+  $("waiting-more").addEventListener("click", () => {
+    const open = $("view-overview").classList.toggle("waiting-expanded");
+    $("waiting-more").setAttribute("aria-expanded", String(open));
+  });
+  $("chart-options").addEventListener("click", () => {
+    const open = $("chart-pane").classList.toggle("options-open");
+    $("chart-options").setAttribute("aria-expanded", String(open));
+    if (!open) $("chart-indicators").open = false;
   });
   $("chart-zoom-in").addEventListener("click", () => chartView && chartView.zoom(ZOOM_STEP));
   $("chart-zoom-out").addEventListener("click", () => chartView && chartView.zoom(1 / ZOOM_STEP));
@@ -4312,25 +4613,32 @@ function bindEvents() {
   $("revoked-close-yes").addEventListener("click", confirmRevokedClose);
   $("revoke-chain-btn").addEventListener("click", onRevokeChain);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") pollAgent();
-    else clearPoll();
+    checkMarketReadiness();
+    if (document.visibilityState === "visible") {
+      pollAgent();
+      if (state.verified && !hasStarted() && stepEl("deposit").dataset.state === "active") refreshWalletBalance();
+    } else clearPoll();
     if (document.visibilityState === "visible" && state.demoLive) refreshCandles(); // bars missed while hidden
     syncLive();
   });
   window.addEventListener("hashchange", onViewChange);
   $("now-decisions-link").addEventListener("click", openDecisions);
-  try {
-    const provider = getProvider();
-    if (provider.on) {
-      provider.on("accountsChanged", (accounts) => {
-        if (accounts[0] && accounts[0].toLowerCase() === (state.eth || "").toLowerCase()) return;
-        resetWallet();
-        if (accounts[0]) adoptAddress(accounts[0]);
-      });
-    }
-  } catch {
-    // No wallet at load: the connect button reports it.
-  }
+}
+
+let watchedProvider;
+let accountsListener;
+function watchWalletAccounts() {
+  const provider = getProvider();
+  if (provider === watchedProvider) return;
+  watchedProvider?.removeListener?.("accountsChanged", accountsListener);
+  watchedProvider = provider;
+  accountsListener = (accounts) => {
+    if (provider !== getProvider()) return;
+    if (accounts[0] && accounts[0].toLowerCase() === (state.eth || "").toLowerCase()) return;
+    resetWallet();
+    if (accounts[0]) adoptAddress(accounts[0]);
+  };
+  provider.on?.("accountsChanged", accountsListener);
 }
 
 function resetWallet() {
@@ -4342,7 +4650,7 @@ function resetWallet() {
     eth: null, identity: null, inj: null, sub: null, verified: false, userStatus: null, balance: 0, grantOk: false,
     grantExpiresMs: null, revoked: false, chainRevokeOffer: false, agent: null, agentReadFailed: false, equityRead: false,
     sessionLost: false, closing: false, telegramLink: null, revokeAsk: false, revokedPosition: false, revokedCloseAsk: false,
-    grantRemoved: false, setupOpen: null, decisionRows: DECISION_ROWS, available: null, withdrawOpen: false, tuning: {},
+    grantRemoved: false, incomingLoaded: null, incomingApplied: null, setupOpen: null, decisionRows: DECISION_ROWS, available: null, withdrawOpen: false, tuning: {},
     revokedAgent: null, lastAvailable: null, lastAvailableMs: 0, overLimit: false,
   });
   $("revoke-followup").hidden = true;
@@ -4358,6 +4666,7 @@ async function restoreSession() {
   }
   if (!saved || !saved.eth || !saved.session || saved.expires <= Date.now()) return;
   try {
+    await readyWallet(reownOptions(state.config));
     const accounts = await getProvider().request({ method: "eth_accounts" });
     if (!accounts[0] || accounts[0].toLowerCase() !== saved.eth.toLowerCase()) {
       clearSession();
@@ -4425,6 +4734,7 @@ async function init() {
   bindChat();
   if (window.location.pathname === DEMO_PATH) {
     await startDemo();
+    if (new URLSearchParams(location.search).get("chat") === "claw") chat.open("", true);
     return;
   }
   try {
@@ -4441,11 +4751,57 @@ async function init() {
   }
   const network = state.config.network === "mainnet" ? Network.Mainnet : Network.Testnet;
   state.rest = getNetworkEndpoints(network).rest;
+  checkMarketReadiness();
+  loadExplorePortrait();
   renderConfig();
+  rounds = mountRounds();
   render();
-  await restoreSession();
-  await readIncoming();
-  if (typeof window.ethereum === "undefined") $("no-wallet").hidden = false;
+  rounds.start();
+  await Promise.all([readIncoming(), restoreSession()]);
+}
+
+// The hourly round card. It reads the wallet from the page and signs through it; picks need only its token.
+let rounds = null;
+
+function mountRounds() {
+  return createRounds({
+    root: $("rounds"),
+    api,
+    context: () => ({
+      config: state.config,
+      eth: state.eth,
+      verified: state.verified,
+      userStatus: state.userStatus,
+      // Ready to join: the wallet is on the server already, or its deposit and trading access are done.
+      ready: state.userStatus === "paused" || (balanceOk() && state.grantOk),
+    }),
+    sign: async (action) => {
+      const info = await challengeFor(action);
+      return personalSign(state.eth, info.message);
+    },
+    ensureWallet: async () => {
+      if (state.userStatus === "active" || state.userStatus === "paused") return;
+      const created = await api.complete(state.eth, state.session);
+      state.userStatus = created.status;
+    },
+    changed: () => render(),
+    describe: (error) => actionMessage(error),
+  });
 }
 
 init();
+
+async function loadExplorePortrait() {
+  try {
+    const response = await fetch("/img/characters.json");
+    if (!response.ok) return;
+    const { characters } = await response.json();
+    const icon = characters?.find((character) => character.id === "claw")?.icon;
+    if (icon?.startsWith("/img/claw/")) {
+      for (const face of [$("explore-portrait"), $("waiting-portrait")]) {
+        face.onload = () => { face.hidden = false; };
+        face.src = icon;
+      }
+    }
+  } catch { /* The strategy link also works with just its market icon. */ }
+}

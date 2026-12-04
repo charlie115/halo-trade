@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import replace
 from types import SimpleNamespace
 
-from halo_trade.watcher import Watcher
+from halo_trade.watcher import GRANT_CHECK_QUIET_MS, Watcher
 
 FLAT_S = 60
 
@@ -288,9 +288,12 @@ async def test_a_flat_read_serves_the_snapshot_and_the_grant_check(env):
     reads = track(env, "account")
     grants = track(env, "check_grant")
     await env.tick()
-    assert reads.calls[user.inj_address] == 1  # one read did for all three
-    assert grants.calls[user.inj_address] == 1
-    assert snapshots(env, user) == 2
+    assert reads.calls[user.inj_address] == 1  # one read did for the check and the equity
+    assert grants.calls[user.inj_address] == 0  # nothing open: the grant waits for its five minutes
+    assert snapshots(env, user) == 1  # and an equity that did not move is not written again
+    env.clock.advance(GRANT_CHECK_QUIET_MS)
+    await env.tick()
+    assert reads.calls[user.inj_address] == 2 and grants.calls[user.inj_address] == 1
 
 
 async def test_a_fast_wallet_still_snapshots_and_checks_its_grant_about_once_a_minute(env):
@@ -305,6 +308,7 @@ async def test_a_fast_wallet_still_snapshots_and_checks_its_grant_about_once_a_m
         await env.tick()
     assert snapshots(env, user) == before and grants.calls[user.inj_address] == 0
     env.clock.advance(40_000)
+    env.chain.mark = env.chain.mark + 10  # the position's value moves, so the minute's look writes a row
     await env.tick()
     assert snapshots(env, user) == before + 1 and grants.calls[user.inj_address] == 1
 

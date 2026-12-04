@@ -1,6 +1,7 @@
 """Market-level reads that every wallet needs, made once and shared.
 
-A wallet's account is never here: an account read in the money path is always its own, always fresh.
+A wallet's account in the money path is always its own read, always fresh. Only a quiet wallet's
+routine check may take its position from the one read of the whole market (`base.shared_positions`).
 """
 from __future__ import annotations
 

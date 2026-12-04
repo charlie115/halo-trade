@@ -39,6 +39,12 @@ async def read_account(service: Service, user: User, *, fresh: bool = False) -> 
     now = service.ctx.clock()
     cache = _ACCOUNT_CACHE.setdefault(service, {})
     hit = cache.get(user.id)
+    if not fresh and (hit is None or hit.expires_ms <= now):
+        # The watcher reads a wallet with something open every few seconds: its read serves the page too.
+        recent = service.recent_account(user.id, ACCOUNT_CACHE_MS)
+        if recent is not None:
+            hit = _CachedAccount(recent[0] + ACCOUNT_CACHE_MS, recent[1])  # as old as that read, never older
+            cache[user.id] = hit
     if fresh or hit is None or hit.expires_ms <= now:
         try:
             account = await asyncio.wait_for(service.chain.account(user.inj_address, user.subaccount_id), timeout=CHAIN_READ_TIMEOUT_S)

@@ -29,7 +29,6 @@
     </div>
     <section class="strategy-fork" id="make" hidden aria-labelledby="make-title">
       <h2 id="make-title">Make a strategy</h2>
-      <p class="step-note">Say what you want and the AI sets it from the menus, or set them yourself. Signing in with a wallet is all it takes to publish.</p>
       <p class="error" role="alert" id="make-error" hidden></p>
       <div class="fork-body" id="make-body"></div>
     </section>
@@ -59,17 +58,10 @@
       <p class="step-note caution" id="one-retired" hidden></p>
     </header>
 
-    <section class="result-card" id="one-result" aria-labelledby="result-say">
-      <p class="result-say" id="result-say"></p>
-      <dl class="result-vs" id="result-vs"></dl>
-      <svg class="result-lines" id="result-lines" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="The three accounts' value over the same stretch" hidden><polyline class="line-hold" points=""/><polyline class="line-base" points=""/><polyline class="line-this" points=""/></svg>
-      <p class="result-when" id="result-when"></p>
-    </section>
-
     <div class="actions strategy-actions">
-      <a class="button primary" id="one-apply" href="/">Apply to my agent</a>
-      <button type="button" id="one-fork" aria-controls="fork" aria-expanded="false">Make your version</button>
-      <button type="button" id="one-share">Share</button>
+      <button type="button" class="primary" id="one-fork" aria-controls="fork" aria-expanded="false">Make your version</button>
+      <a class="inline" id="one-apply" href="/">Use original rules</a>
+      <button type="button" class="inline" id="one-share">Share</button>
       <button type="button" class="danger" id="one-retire" hidden>Take it down</button>
     </div>
     <p class="step-note small" id="one-share-note" role="status" hidden></p>
@@ -79,6 +71,16 @@
       <p class="error" role="alert" id="fork-error" hidden></p>
       <div class="fork-body" id="fork-body"></div>
     </section>
+
+    <details class="tech strategy-fold" id="result-fold">
+      <summary>Compare past results</summary>
+      <section class="result-card" id="one-result" aria-labelledby="result-say">
+        <p class="result-say" id="result-say"></p>
+        <dl class="result-vs" id="result-vs"></dl>
+        <svg class="result-lines" id="result-lines" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="The three accounts' value over the same stretch" hidden><polyline class="line-hold" points=""/><polyline class="line-base" points=""/><polyline class="line-this" points=""/></svg>
+        <p class="result-when" id="result-when"></p>
+      </section>
+    </details>
 
     <div class="strategy-folds">
       <details class="tech strategy-fold">
@@ -101,8 +103,8 @@
         <summary>How this is measured</summary>
         <ul>
           <li>Each line is a strategy&#39;s rules replayed on the same past prices, starting from 100 USDC with this site&#39;s default limits. No order was placed, and the AI&#39;s own judgement is not in it.</li>
-          <li>The stretch starts the first 15 minutes after it went up, so no one can pick a stretch that looks good. Until its first hour has closed, the last 30 days are shown instead.</li>
-          <li>Running now counts wallets that started its rules after it went up, with any limits: the same rules are the same strategy.</li>
+          <li>The stretch starts the first 15 minutes after it was published, so no one can pick a stretch that looks good. Until its first hour has closed, or while neither it nor the one it was made from has traded since, the last 30 days are shown instead.</li>
+          <li>Running now counts wallets that started its rules after it was published, with any limits: the same rules are the same strategy.</li>
           <li>Prices are Binance BTC futures. The market the agents trade on this test site is a thin test one.</li>
         </ul>
       </details>
@@ -117,7 +119,7 @@
     </div>
     <p><a class="pane-link" href="/strategies">All strategies as a list</a></p>
     <div class="strategy-tree" id="tree-roots"></div>
-    <p class="step-note small">A result is that strategy&#39;s rules replayed on prices from after it went up, with 100 USDC. Not trading.</p>
+    <p class="step-note small">A result is that strategy&#39;s rules replayed on prices from after it was published, with 100 USDC. Not trading.</p>
   </section>
 
   <section class="pane strategy-none" id="none-view" hidden>

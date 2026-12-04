@@ -69,6 +69,13 @@ AUDIO_TYPES = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "au
 MAX_HEARD_BYTES = 1_000_000  # about a minute of speech as the browser records it; a question is seconds
 MAX_SPOKEN_REPLY_CHARS = 500
 HEAR_PER_MIN = 20  # per session
+# The example account (/demo) with HALO_DEMO_VOICE=on: anyone may ask aloud and hear its scripted
+# answers. No sign-in, so each address gets few a minute and the day has its own caps, apart from owners'.
+DEMO_HEAR_PER_MIN = 6
+DEMO_SPEAK_PER_MIN = 12
+DEMO_SPEAK_MAX_CHARS = 600  # the example's longest scripted answer is well under this
+DEMO_CHARS_PREFIX = "demo:"
+DEMO_HEARS_PREFIX = "demo-hear:"
 TTS_TIMEOUT_S = 20.0
 MAX_TTS_BYTES = 6 * 1024 * 1024
 CACHE_ITEMS = 128
@@ -491,8 +498,8 @@ class Voice:
     def _day(self) -> str:
         return datetime.fromtimestamp(self.ctx.clock() / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
 
-    def used_today(self) -> int:
-        row = self.ctx.db.execute("SELECT chars FROM voice_usage WHERE day=?", (self._day(),)).fetchone()
+    def used_today(self, prefix: str = "") -> int:
+        row = self.ctx.db.execute("SELECT chars FROM voice_usage WHERE day=?", (prefix + self._day(),)).fetchone()
         return int(row["chars"]) if row else 0
 
     def _spend(self, chars: int, prefix: str = "") -> None:
@@ -501,15 +508,16 @@ class Voice:
             (prefix + self._day(), chars),
         )
 
-    def heard_today(self) -> int:
-        row = self.ctx.db.execute("SELECT chars FROM voice_usage WHERE day=?", ("hear:" + self._day(),)).fetchone()
-        return int(row["chars"]) if row else 0
+    def heard_today(self, prefix: str = "hear:") -> int:
+        return self.used_today(prefix)
 
-    async def hear(self, audio: bytes, mime: str, lang: str) -> tuple[Optional[str], Optional[str]]:
-        """(what was said, None), or (None, why not). Each try counts toward the day's cap."""
-        if self.heard_today() >= self.ctx.settings.voice_daily_hears:
+    async def hear(self, audio: bytes, mime: str, lang: str, *, demo: bool = False) -> tuple[Optional[str], Optional[str]]:
+        """(what was said, None), or (None, why not). Each try counts toward the day's cap: the
+        owners' one, or with `demo` the example account's own."""
+        prefix, cap = (DEMO_HEARS_PREFIX, self.ctx.settings.demo_voice_daily_hears) if demo else ("hear:", self.ctx.settings.voice_daily_hears)
+        if self.heard_today(prefix) >= cap:
             return None, "VOICE_BUDGET"
-        self._spend(1, "hear:")
+        self._spend(1, prefix)
         try:
             response = await self._http.post(
                 STT_URL,
@@ -526,8 +534,10 @@ class Voice:
             return None, "VOICE_FAILED"
         return (_one_line(text) if isinstance(text, str) else ""), None
 
-    async def speak(self, text: str, voice: str, lang: str, character: Character) -> tuple[Optional[Speech], Optional[str]]:
-        """(speech, None), or (None, why not). A cached line costs nothing and is not counted."""
+    async def speak(self, text: str, voice: str, lang: str, character: Character, *, demo: bool = False) -> tuple[Optional[Speech], Optional[str]]:
+        """(speech, None), or (None, why not). A cached line costs nothing and is not counted. With
+        `demo` it counts toward the example account's own cap instead of the owners'."""
+        prefix, cap = (DEMO_CHARS_PREFIX, self.ctx.settings.demo_voice_daily_chars) if demo else ("", self.ctx.settings.voice_daily_chars)
         body = character.speech_request(text, lang, self.ctx.settings.voice_model)
         key = hashlib.sha256(json.dumps([voice, body]).encode()).hexdigest()
         cached = self._cache.get(key)
@@ -535,7 +545,7 @@ class Voice:
             self._cache.move_to_end(key)
             return cached, None
         cost = len(body["text"])
-        if self.used_today() + cost > self.ctx.settings.voice_daily_chars:
+        if self.used_today(prefix) + cost > cap:
             return None, "VOICE_BUDGET"
         try:
             async with self._http.stream(
@@ -555,7 +565,7 @@ class Voice:
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             logger.warning("voice service failed: %s", type(exc).__name__)
             return None, "VOICE_FAILED"
-        self._spend(cost)
+        self._spend(cost, prefix)
         self._cache[key] = speech
         while len(self._cache) > CACHE_ITEMS:
             self._cache.popitem(last=False)
@@ -587,7 +597,7 @@ def _voice(request: Request) -> Voice:
 
 
 # ---------------------------------------------------------------------- routes
-async def _speak_into(request: Request, answer: dict[str, Any], character: Optional[Character], text: str, lang: str) -> None:
+async def _speak_into(request: Request, answer: dict[str, Any], character: Optional[Character], text: str, lang: str, *, demo: bool = False) -> None:
     """Adds `audio` and `alignment` to `answer`, or says in `voice_reason` why there is none."""
     packs = _characters(request)
     voice = _voice(request)
@@ -599,7 +609,7 @@ async def _speak_into(request: Request, answer: dict[str, Any], character: Optio
         answer["voice_reason"] = "NO_VOICE"
     elif text:
         source = packs[character.voice_from] if character.voice_from else character
-        speech, why = await voice.speak(text, speaker, lang, source)
+        speech, why = await voice.speak(text, speaker, lang, source, demo=demo)
         if speech is None:
             answer["voice_reason"] = why
         else:
@@ -683,6 +693,7 @@ async def _voice_line(request: Request, body: LineIn) -> dict[str, Any]:
 
 
 class VoiceChatIn(ChatIn):
+    opened_view: Optional[Literal["overview", "chart", "trades", "insights", "backtest", "account"]] = None
     character: Optional[str] = Field(default=None, min_length=2, max_length=24)
     lang: Literal["en", "ko"] = "en"
     speak: bool = False
@@ -699,14 +710,17 @@ async def voice_chat(request: Request, body: VoiceChatIn) -> Any:
 async def _voice_chat(request: Request, body: VoiceChatIn) -> JSONResponse:
     ctx = _ctx(request)
     user = _session_user(request, body, "chat_rate_limiter", CHAT_PER_MIN)
-    news = news_reply(body.text, body.lang, _market(ctx))
-    if news is not None:
-        answer: dict[str, Any] = {"reply": news.text, "notice": False, "proposal": None, "emotion": news.emotion}
+    news = None if body.opened_view else news_reply(body.text, body.lang, _market(ctx))
+    if body.opened_view:
+        reply = "여기서 볼 수 있어요." if body.lang == "ko" else "Here you go."
+        answer: dict[str, Any] = {"reply": reply, "emotion": "neutral", "notice": False}
+    elif news is not None:
+        answer = {"reply": news.text, "notice": False, "proposal": None, "emotion": news.emotion}
     else:
         engine = plugin.engine()
         if engine is None:
             raise _Deny(409, "AGENT_UNAVAILABLE")
-        answer = {**await engine.chat(_service(request), user, body.text), "emotion": "neutral"}
+        answer = {**await engine.chat(_service(request), user, body.text, bring=getattr(request.app.state, "bridge", None)), "emotion": "neutral"}
     character = _characters(request).get(body.character or "")
     if body.speak and not answer.get("notice"):
         await _speak_into(request, answer, character, spoken(str(answer.get("reply") or "")), body.lang)
@@ -742,6 +756,79 @@ async def _voice_hear(request: Request, body: HearIn) -> JSONResponse:
     if text is None:
         raise _Deny(503 if why == "VOICE_FAILED" else 429, why or "VOICE_FAILED")
     return JSONResponse({"ok": True, "text": text[:2000]}, headers=NO_STORE)
+
+
+# ---------------------------------------------------------------------- the example account
+def _demo_voice(request: Request) -> Voice:
+    voice = _voice(request)
+    if not (_ctx(request).settings.demo_voice and voice.configured):
+        raise _Deny(409, "VOICE_OFF")
+    return voice
+
+
+def _demo_allow(request: Request, name: str, per_min: int) -> None:
+    ctx = _ctx(request)
+    if not _limiter(request, name, per_min).allow(_client_key(request, ctx), ctx.clock()):
+        raise _Deny(429, "RATE_LIMITED", limit=f"per_min={per_min}")
+
+
+@router.get("/demo/voice/config", include_in_schema=False)
+async def demo_voice_config(request: Request) -> JSONResponse:
+    """Whether the example account may hear a question and speak its answers here. Off unless
+    HALO_DEMO_VOICE=on, and only with the server's voice itself on."""
+    on = _ctx(request).settings.demo_voice and _voice(request).configured
+    return JSONResponse({"ok": True, "voice": on}, headers=NO_STORE)
+
+
+class DemoHearIn(_Strict):
+    audio_base64: str = Field(min_length=8, max_length=MAX_HEARD_BYTES * 4 // 3 + 8)
+    mime: Literal["audio/webm", "audio/ogg", "audio/mp4", "audio/wav"]
+    lang: Literal["en", "ko"] = "en"
+
+
+@router.post("/demo/voice/hear", include_in_schema=False)
+async def demo_voice_hear(request: Request, body: DemoHearIn) -> Any:
+    """A visitor's spoken question to the example account, as text. The page answers it as if typed."""
+    return await _code_only(_demo_voice_hear(request, body))
+
+
+async def _demo_voice_hear(request: Request, body: DemoHearIn) -> JSONResponse:
+    voice = _demo_voice(request)
+    _demo_allow(request, "demo_hear_limiter", DEMO_HEAR_PER_MIN)
+    try:
+        audio = base64.b64decode(body.audio_base64, validate=True)
+    except ValueError:
+        raise _Deny(422, "INVALID_INPUT") from None
+    if not audio or len(audio) > MAX_HEARD_BYTES:
+        raise _Deny(413, "AUDIO_TOO_LONG", limit=f"bytes={MAX_HEARD_BYTES}")
+    text, why = await voice.hear(audio, body.mime, body.lang, demo=True)
+    if text is None:
+        raise _Deny(503 if why == "VOICE_FAILED" else 429, why or "VOICE_FAILED")
+    return JSONResponse({"ok": True, "text": text[:2000]}, headers=NO_STORE)
+
+
+class DemoSpeakIn(_Strict):
+    character: str = Field(min_length=2, max_length=24)
+    lang: Literal["en", "ko"] = "en"
+    text: str = Field(min_length=1, max_length=DEMO_SPEAK_MAX_CHARS)
+
+
+@router.post("/demo/voice/speak", include_in_schema=False)
+async def demo_voice_speak(request: Request, body: DemoSpeakIn) -> Any:
+    """The example account's scripted answer, in the character's voice. The page writes the answer;
+    this only says it. Repeated answers come from the cache and cost nothing."""
+    return await _code_only(_demo_voice_speak(request, body))
+
+
+async def _demo_voice_speak(request: Request, body: DemoSpeakIn) -> JSONResponse:
+    _demo_voice(request)
+    _demo_allow(request, "demo_speak_limiter", DEMO_SPEAK_PER_MIN)
+    character = _characters(request).get(body.character)
+    if character is None:
+        raise _Deny(404, "CHARACTER_NOT_FOUND")
+    answer: dict[str, Any] = {"ok": True}
+    await _speak_into(request, answer, character, spoken(body.text), body.lang, demo=True)
+    return JSONResponse(answer, headers=NO_STORE)
 
 
 @router.get("/img/characters.json", include_in_schema=False)

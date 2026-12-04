@@ -44,8 +44,10 @@ class ErrorCode(str, Enum):
     TICKET_NOT_FOUND = "TICKET_NOT_FOUND"
     RATE_LIMITED = "RATE_LIMITED"
     CHAIN_REJECTED = "CHAIN_REJECTED"
+    SIGNER_BUSY = "SIGNER_BUSY"  # too many orders waited for the one signer: this entry was not signed
     STOP_FAILED_FLATTENED = "STOP_FAILED_FLATTENED"
     OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+    AGENT_RUNNING = "AGENT_RUNNING"  # a round entry for a wallet whose AI agent is on: the two never share a wallet
     INTERNAL = "INTERNAL"
 
 

@@ -6,7 +6,8 @@ recorded with its hash; a recorded file whose text has since changed stops the r
 migration that already ran is never edited, only followed by a new one.
 
 Roles (passwords from the environment, never printed):
-  halo_collector  writes market data and its own bookkeeping; deletes nothing, drops nothing
+  halo_collector  writes market data, its own bookkeeping and the Trading Cup's record; deletes
+                  nothing, drops nothing
   halo_reader     reads market data, the quality record and the lab's results; writes nothing
   halo_lab        reads market data; writes the lab's studies and results, and nothing else
   halo_lab_submit the lab's screens on the server: queues a study and asks one to stop; reads only
@@ -114,6 +115,10 @@ def grant(conn: psycopg.Connection, environ: dict[str, str] | None = None) -> li
             "GRANT SELECT, INSERT ON ops.quality, ops.alerts TO halo_collector",
             "GRANT USAGE ON ALL SEQUENCES IN SCHEMA ops TO halo_collector",
             "ALTER DEFAULT PRIVILEGES IN SCHEMA market GRANT SELECT, INSERT, UPDATE ON TABLES TO halo_collector",
+            # The Trading Cup's record (cup/): its tracker reads and writes it with this role too.
+            "GRANT USAGE ON SCHEMA cup TO halo_collector",
+            "GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA cup TO halo_collector",
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA cup GRANT SELECT, INSERT, UPDATE ON TABLES TO halo_collector",
         ):
             conn.execute(statement)
     if "halo_reader" in made:
@@ -125,6 +130,9 @@ def grant(conn: psycopg.Connection, environ: dict[str, str] | None = None) -> li
             "GRANT USAGE ON SCHEMA lab TO halo_reader",
             "GRANT SELECT ON ALL TABLES IN SCHEMA lab TO halo_reader",
             "ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT SELECT ON TABLES TO halo_reader",
+            "GRANT USAGE ON SCHEMA cup TO halo_reader",
+            "GRANT SELECT ON ALL TABLES IN SCHEMA cup TO halo_reader",
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA cup GRANT SELECT ON TABLES TO halo_reader",
         ):
             conn.execute(statement)
     if "halo_lab" in made:

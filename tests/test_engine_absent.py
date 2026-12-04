@@ -110,6 +110,32 @@ async def test_the_app_runs_its_watcher_and_no_agent(env):
         assert (await client.get("/v1/health")).status_code == 200
 
 
+async def test_the_app_keeps_the_chain_stream_when_the_backend_has_one_and_it_is_on(env):
+    from dataclasses import replace
+
+    runs = []
+
+    async def run_stream(stop):
+        runs.append("started")
+        try:
+            await stop.wait()
+        finally:
+            runs.append("ended")  # stopped with the app
+
+    env.chain.run_stream = run_stream
+    app = create_app(env.ctx)
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.05)
+    assert runs == ["started", "ended"]
+
+    runs.clear()
+    env.ctx.settings = replace(env.ctx.settings, chain_stream=False)
+    app = create_app(env.ctx)
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.05)
+    assert runs == []
+
+
 # ---------------------------------------------------------------------- Telegram
 async def test_free_text_gets_a_fixed_sentence_and_asks_no_model(env):
     bot = make_bot(env)

@@ -3,16 +3,15 @@
 // as chips, one line of 30-day result sits against where it started and holding BTC, and Publish
 // puts it up (linked to the strategy it came from, if it came from one). The limits are not here:
 // they belong to whoever applies a strategy.
-import { ApiError, postBacktest, studioSay } from "./api.js";
+import { ApiError, postBacktest, studioSay, studioTry } from "./api.js";
+import { keepTrial } from "./private-trial.js";
 import { createPublish } from "./publish.js";
 import { SIGN_IN_ERRORS, chipOf, signedPercent } from "./strategy-model.js";
-import { MAIN_FIELDS, STUDIO_ERRORS, forkChanges, keepHistory, ruleFields, switchedTuning } from "./fork-model.js";
+import { STUDIO_ERRORS, encodeDraft, readDraft, forkChanges, keepHistory, ruleFields, switchedTuning } from "./fork-model.js";
 import { applyChoice, sanitize } from "./tune.js";
 
 const RESULT_DAYS = 30;
 const RESULT_WAIT_MS = 700; // after the last change, so a few quick changes cost one replay
-// Things to say, for someone who does not know what to ask. Each is sent as typed.
-const IDEAS = ["Only short", "Get out sooner", "Skip Fed days", "Check once an hour"];
 
 function node(tag, className, text) {
   const made = document.createElement(tag);
@@ -49,7 +48,7 @@ function select(root, field, base) {
  * `source` is {kind: "strategy", id, name, preset, tuning} or {kind: "preset", preset}.
  * `presets` is /onboard/config's list, each with its menus (`tuning`).
  */
-export function createFork(root, { source, presets, signedIn, signIn, signOut = () => {} }) {
+export function createFork(root, { source, presets, testnet, signedIn, signIn, signOut = () => {} }) {
   const specOf = (id) => {
     const found = (presets || []).find((entry) => entry.id === id);
     return found && found.tuning && found.tuning.options && found.tuning.defaults ? found.tuning : null;
@@ -61,7 +60,13 @@ export function createFork(root, { source, presets, signedIn, signIn, signOut = 
   const base = fromStrategy ? sanitize(spec, source.tuning) : JSON.parse(JSON.stringify(spec.defaults));
   const baseName = fromStrategy ? source.name : `${nameOf(source.preset)} as designed`;
   let tuning = JSON.parse(JSON.stringify(base));
+  const token = location.hash.match(/^#draft=(.+)$/)?.[1];
+  const restored = readDraft(token, presets);
+  const returning = testnet && new URLSearchParams(location.search).get("intent") === "test";
+  const validReturn = restored && encodeDraft(restored.preset, specOf(restored.preset), restored.tuning) === token;
+  if (restored && (!returning || validReturn)) usePreset(restored.preset, restored.tuning);
   let history = [];
+  let needsWallet = false; // a visitor's messages for today are used up: the next one connects a wallet
   let asked = 0; // the newest replay asked for; an older answer is dropped
   let timer = null;
   let baseResult = null;
@@ -84,9 +89,8 @@ export function createFork(root, { source, presets, signedIn, signIn, signOut = 
   const send = node("button", "primary", "Send");
   send.type = "submit";
   form.append(askLabel, ask, send);
-  const studioNote = node("p", "step-note small", "The AI only picks from the menus below. It sees no wallet and sets no limits.");
-  studio.append(log, ideas, form, studioNote);
-  ideas.append(...IDEAS.map((idea) => {
+  studio.append(form, ideas, log);
+  ideas.append(...[base.direction === "short" ? "Only long" : "Only short", "Get out sooner"].map((idea) => {
     const button = node("button", "chip studio-idea", idea);
     button.type = "button";
     button.addEventListener("click", () => say(idea));
@@ -109,29 +113,61 @@ export function createFork(root, { source, presets, signedIn, signIn, signOut = 
     });
     return button;
   }));
-  const main = node("div", "tune-group fork-fields");
   const more = node("details", "fork-more");
   more.append(node("summary", "", "More rules"));
   const rest = node("div", "tune-group fork-fields");
-  more.append(rest);
+  more.append(pick, rest);
   const chips = node("ul", "chips fork-chips");
   chips.setAttribute("aria-label", "What you changed");
-  const none = node("p", "step-note small", fromStrategy ? `Change a rule to make it yours. It stays linked to ${source.name}.` : "Change a rule to make it yours.");
+  chips.setAttribute("aria-live", "polite");
   const result = node("p", "fork-result");
   result.setAttribute("role", "status");
   const reset = node("button", "inline", fromStrategy ? "Back to its rules" : "Back to the preset");
   reset.type = "button";
   const publishBox = node("div", "publish");
   publishBox.id = `${root.id}-publish`;
-  root.append(studio, pick, main, more, none, chips, result, reset, publishBox);
+  const trial = node("div", "trial-actions");
+  const test = node("button", "primary", returning ? "Sign and continue" : "Test in my wallet");
+  test.type = "button";
+  const summary = node("p", "step-note small");
+  const trialError = node("p", "error");
+  trialError.setAttribute("role", "alert");
+  trialError.hidden = true;
+  trial.append(summary, test, trialError);
+  trial.hidden = !testnet;
+  root.append(studio, chips, more, result, reset, trial, publishBox);
+  if (returning) root.prepend(trial);
+  test.addEventListener("click", async () => {
+    if (test.disabled || sending) return;
+    test.disabled = true;
+    trialError.hidden = true;
+    try {
+      const token = encodeDraft(preset, spec, tuning);
+      const labels = changesNow().map((change) => change.chip || chipOf(change));
+      const who = signedIn() || await signIn(`/strategies/continue/${fromStrategy ? source.id : "new"}/${token}/test`, { resumedTrial: returning });
+      if (!who) return;
+      const path = keepTrial(who.eth, source, token, labels);
+      location.assign(path);
+    } catch (error) {
+      trialError.textContent = SIGN_IN_ERRORS[error.code] || "Could not continue. Keep this tab open and try again.";
+      trialError.hidden = false;
+    } finally {
+      test.disabled = false;
+    }
+  });
 
   const publish = createPublish(publishBox, {
     choice: () => ({ preset, tuning, designed: spec.defaults, base: preset === source.preset ? base : null, parent: fromStrategy ? source.id : null }),
     signedIn,
-    signIn,
+    signIn: signInWithDraft,
     signInErrors: SIGN_IN_ERRORS,
     label: fromStrategy ? "Publish your version" : "Publish it",
   });
+
+  function signInWithDraft() {
+    const token = encodeDraft(preset, spec, tuning);
+    return signIn(`/strategies/continue/${fromStrategy ? source.id : "new"}/${token}`);
+  }
 
   function usePreset(next, nextTuning) {
     preset = next;
@@ -175,17 +211,23 @@ export function createFork(root, { source, presets, signedIn, signIn, signOut = 
     pick.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.preset === preset)));
     const before = new Map(preset === source.preset ? ruleFields(spec, base).map((field) => [field.id, field.value]) : []);
     const fields = ruleFields(spec, tuning);
-    main.replaceChildren(...fields.filter((field) => MAIN_FIELDS.includes(field.id)).map((field) => select(root, field, before)));
-    rest.replaceChildren(...fields.filter((field) => !MAIN_FIELDS.includes(field.id)).map((field) => select(root, field, before)));
+    rest.replaceChildren(...fields.map((field) => select(root, field, before)));
     const lines = changesNow();
-    chips.replaceChildren(...lines.map((change) => node("li", "chip", change.chip || chipOf(change))));
-    none.hidden = lines.length > 0;
+    summary.textContent = returning
+      ? `Draft ready · ${lines.map((change) => change.chip || chipOf(change)).join(" · ") || baseName}`
+      : "Testnet only · Nothing is published.";
+    chips.replaceChildren(...lines.map((change) => node("li", "chip", change.chip || (change.field === "direction" ? `${change.from} → ${change.to}` : chipOf(change)))));
+    chips.hidden = !lines.length;
     reset.hidden = lines.length === 0;
     if (!lines.length) result.textContent = "";
     publish.refresh();
   }
 
   function changed() {
+    const url = new URL(location.href);
+    url.hash = (returning || changesNow().length) ? `draft=${encodeDraft(preset, spec, tuning)}` : "";
+    window.history.replaceState(null, "", url);
+    asked += 1;
     draw();
     clearTimeout(timer);
     timer = setTimeout(replayNow, RESULT_WAIT_MS);
@@ -201,14 +243,20 @@ export function createFork(root, { source, presets, signedIn, signIn, signOut = 
     const words = String(text || "").trim();
     if (!words || sending) return;
     sending = true;
+    test.disabled = true;
     send.disabled = true;
     send.textContent = "Sending";
     line("user", words);
     ask.value = "";
     try {
+      // Without a wallet it is a visitor's message, a few a day: a first change needs no signature.
       let who = signedIn();
-      if (!who) who = await signIn();
-      const answer = await studioSay({ eth_address: who.eth, session: who.session, text: words, preset, tuning, history: keepHistory(history) });
+      if (!who && needsWallet) {
+        who = await signInWithDraft();
+        if (!who) return;
+      }
+      const message = { text: words, preset, tuning, history: keepHistory(history) };
+      const answer = who ? await studioSay({ eth_address: who.eth, session: who.session, ...message }) : await studioTry(message);
       history = [...history, { role: "user", content: words }, { role: "assistant", content: answer.reply }];
       line("assistant", answer.reply);
       if (answer.changed && specOf(answer.preset)) {
@@ -218,9 +266,11 @@ export function createFork(root, { source, presets, signedIn, signIn, signOut = 
     } catch (error) {
       const code = error && error.code ? error.code : "NETWORK";
       if (code === "SESSION_REQUIRED") signOut(); // the next message signs in again
+      if (code === "STUDIO_SIGN_IN") needsWallet = true;
       line("notice", (error instanceof ApiError ? STUDIO_ERRORS[code] : SIGN_IN_ERRORS[code] || STUDIO_ERRORS[code]) || "That did not go through. Try again.");
     } finally {
       sending = false;
+      test.disabled = returning && !validReturn;
       send.disabled = false;
       send.textContent = "Send";
       publish.refresh();
@@ -241,10 +291,15 @@ export function createFork(root, { source, presets, signedIn, signIn, signOut = 
   });
   reset.addEventListener("click", () => {
     usePreset(source.preset, JSON.parse(JSON.stringify(base)));
-    asked += 1;
-    draw();
+    changed();
   });
 
-  draw();
+  if (returning && !validReturn) {
+    test.disabled = true;
+    trialError.textContent = "This draft could not be restored. Reopen it from your original browser.";
+    trialError.hidden = false;
+  }
+  if (restored && (!returning || validReturn)) changed();
+  else draw();
   return { refresh: () => publish.refresh(), focus: () => ask.focus() };
 }

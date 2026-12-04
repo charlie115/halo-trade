@@ -7,6 +7,8 @@
    here; the rest of the file uses it. No inline styles anywhere: the page's CSP forbids them.
    Check the scale with scripts/css_metrics.py. */
 
+@import "./bring.css";
+
 @font-face {
   font-family: "Instrument Sans";
   src: url("../node_modules/@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2") format("woff2");
@@ -332,6 +334,49 @@ code { font-family: var(--mono); font-size: 0.875em; }
 }
 .flow { display: grid; gap: 1rem; min-width: 0; align-content: start; }
 .intro { display: grid; gap: 1.5rem; align-content: start; min-width: 0; }
+.explore-strategies {
+  display: inline-flex; align-items: center; justify-self: start; gap: .75rem;
+  min-height: 2.875rem; padding: .375rem 1rem; border-radius: var(--r-md);
+  text-decoration: none; font-weight: 600; color: var(--page); background: var(--ink);
+}
+.explore-strategies:hover { background: var(--ink-up); }
+.wallet-picker {
+  width: min(22rem, calc(100% - 2rem)); margin: auto; padding: 1.25rem; color: var(--ink);
+  background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-lg);
+  box-shadow: 0 .75rem 3rem #0003;
+}
+.wallet-picker::backdrop { background: #1119; }
+.wallet-picker h2 { margin: 0 0 1rem; font-size: 1.35rem; }
+.wallet-option .wallet-tag { margin-left: .5rem; padding: .125rem .375rem; border-radius: var(--r-sm); background: var(--halo-wash); color: var(--halo-ink); font-size: .75rem; font-weight: 600; }
+.wallet-picker .wallet-option {
+  display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 3.25rem;
+  margin-bottom: .5rem; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--tint-1); color: var(--ink); text-decoration: none; font-weight: 600;
+}
+.wallet-picker .wallet-option:hover { border-color: var(--ink-2); }
+.wallet-option span { color: var(--ink-2); font-size: var(--fs-meta); font-weight: normal; }
+.wallet-picker .inline { width: 100%; min-height: 2.75rem; }
+.wallet-picker [role="status"] { text-align: center; color: var(--ink-2); font-size: var(--fs-meta); }
+.wallet-picker input { width: 100%; }
+@media (max-width: 34rem) {
+  .wallet-picker { margin: auto auto max(1rem, env(safe-area-inset-bottom)); }
+}
+.visit-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem .5rem; }
+.meet-clawbie { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; color: var(--ink); font-weight: 600; text-decoration: none; }
+.meet-clawbie:hover { text-decoration: underline; }
+.meet-clawbie .explore-face { width: 2rem; height: 2rem; }
+.explore-face { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 50%; overflow: hidden; background: var(--paper); }
+.explore-face::before { content: ""; grid-area: 1/1; width: 1.375rem; height: 1.375rem; background: var(--icon-candles) center / contain no-repeat; }
+.explore-face img { grid-area: 1/1; position: relative; width: 100%; height: 100%; object-fit: cover; }
+.explore-strategies > :last-child { padding-left: .75rem; }
+.layout.connected .visit-actions { display: none; }
+.market-note { padding: .65rem 1rem; color: var(--ink-2); background: var(--tint-1); border-radius: var(--r-sm); font-size: var(--fs-meta); }
+.market-note::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-right: .55rem; border-radius: 50%; background: var(--note); }
+.test-funds { padding: .65rem .875rem; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.test-funds summary { color: var(--ink); font-weight: 600; cursor: pointer; }
+.funds-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .25rem .75rem; margin-top: .5rem; }
+.funds-row a, .funds-row button, #funds-recheck { display: inline-flex; align-items: center; min-height: 2.5rem; }
+.test-funds output { color: var(--ink-2); font-size: var(--fs-meta); overflow-wrap: anywhere; }
 .intro h1 {
   font-size: var(--fs-display);
   font-weight: 600;
@@ -707,7 +752,8 @@ details > summary { cursor: pointer; }
   .layout:not(.connected):not(.dashboard) .intro { display: contents; }
   .layout:not(.connected):not(.dashboard) .intro > h1 { order: 1; }
   .layout:not(.connected):not(.dashboard) .intro > .lede { order: 2; margin-top: -1rem; }
-  .layout:not(.connected):not(.dashboard) .intro > .trust { order: 3; margin-top: -0.5rem; }
+  .layout:not(.connected):not(.dashboard) .visit-actions { order: 2; margin-top: -.75rem; }
+  .layout:not(.connected):not(.dashboard) .intro > .trust { order: 3; margin-top: -.875rem; }
   .layout:not(.connected):not(.dashboard) > .flow { order: 4; }
   .layout:not(.connected):not(.dashboard) .intro > .sample { order: 5; }
   .layout:not(.connected):not(.dashboard) .intro > .example { order: 6; }
@@ -2167,16 +2213,21 @@ body.chart-expanded { overflow: hidden; }
 .chat-tools { display: flex; flex: none; gap: 0.125rem; align-self: start; }
 .chat-tool { color: var(--ink-2); }
 .chat-tool:hover { color: var(--ink); }
+.chat-size,
 .agent-voice,
 .agent-more { flex: none; width: 2.5rem; height: 2.5rem; padding: 0; border-color: transparent; border-radius: var(--r-pill); }
+.chat-size::before,
 .agent-voice::before,
 .agent-more::before { content: ""; width: 1.25rem; height: 1.25rem; background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+.chat-size:hover,
 .agent-voice:hover,
 .agent-more:hover { background: var(--tint-2); }
 .agent-voice { --icon: var(--icon-muted); }
 .agent-voice[aria-pressed="true"] { --icon: var(--icon-speaker); color: var(--ink); }
 .agent-voice:disabled { border-color: transparent; background: none; opacity: 0.5; }
 .agent-more { --icon: var(--icon-sliders); }
+.chat-size { --icon: var(--icon-expand); }
+.chat-size[aria-pressed="true"] { --icon: var(--icon-shrink); }
 .agent-more[aria-expanded="true"] { background: var(--tint-2); color: var(--ink); }
 
 .agent-face { flex: none; position: relative; }
@@ -2481,6 +2532,35 @@ body.has-chat .foot { padding-bottom: 5.5rem; }
   }
 }
 
+/* The conversation expands in place so the same character, microphone and transcript continue. */
+body.has-views .chat[data-size="expanded"] {
+  width: min(58rem, calc(100% - 2rem));
+  height: min(56rem, calc(var(--chat-visible-height, 100dvh) - 2rem));
+  bottom: max(1rem, var(--chat-keyboard, 0px));
+}
+@media (max-width: 39.99rem) {
+  body.has-views .chat {
+    max-height: var(--chat-visible-height, 100dvh);
+    bottom: var(--chat-keyboard, 0px);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  body.has-views .chat[data-size="expanded"] {
+    width: 100%;
+    height: var(--chat-visible-height, 100dvh);
+    bottom: var(--chat-keyboard, 0px);
+    padding-top: env(safe-area-inset-top);
+    border: 0;
+    border-radius: 0;
+  }
+  body.has-views .chat[data-size="beside-view"]:not(.face-big):not(:has(.voice-settings:not([hidden]))) {
+    height: clamp(13.5rem, 34dvh, 19rem);
+  }
+  .chat[data-size="beside-view"]:not(.face-big) .agent-face-frame { width: 2.75rem; }
+  .chat[data-size="beside-view"]:not(.face-big) .high-five-action { display: none; }
+  .chat[data-size="beside-view"] .chat-log, .chat[data-size="expanded"] .chat-log { min-height: 0; }
+  .chat.face-big .agent-face-frame { width: min(14rem, calc(var(--chat-visible-height, 100dvh) * .3)); }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   [data-tone="running"] .agent-status::before { animation: live 2.4s ease-out infinite; }
   .step-body,
@@ -2685,3 +2765,110 @@ body.has-chat .foot { padding-bottom: 5.5rem; }
 .publish-form .actions { margin-top: 0.25rem; }
 .publish-status:empty { display: none; }
 .publish-status a { color: var(--ink); font-weight: 600; }
+
+/* A signed-in newcomer can finish the current step without scanning the account page. */
+#setup-details, #waiting-more, .setup-progress, .guided-review, .guided-source, .faucet-title { display: none; }
+.clawbie-byline { display: flex; align-items: center; gap: .5rem; color: var(--ink-2); font-size: var(--fs-meta); }
+.clawbie-byline img { width: 2rem; height: 2rem; object-fit: cover; border-radius: 50%; }
+.before-first-trade .agent-say { margin-top: .5rem; }
+
+@media (max-width: 40rem) {
+  .layout.guided > .intro,
+  .guided:not(.setup-details-open) .step:not(.current-step),
+  .guided:not(.setup-details-open) #guards,
+  .guided.with-draft:not(.setup-details-open) #apply-card,
+  .guided:not(.setup-details-open):not(.excess-funds) #funds,
+  .guided:not(.setup-details-open) #step-strategy :is(#setup-backtest, #setup-flow, #setup-publish, .step-note:has(a)),
+  .guided.with-draft:not(.setup-details-open) #step-strategy :is(#presets,#tune),
+  .guided.needs-test-funds:not(.setup-details-open) #step-deposit :is(.field,.amount-chips,.actions,.step-note:not(#funding-gap):not(.test-funds *):not([data-note])),
+  .guided.excess-funds:not(.setup-details-open) #step-deposit .step-body,
+  .guided:not(.setup-details-open) .current-step::after { display: none; }
+  .guided .guided-source:not([hidden]) { display: block; font-size: var(--fs-meta); color: var(--ink-2); }
+  .before-first-trade #waiting-more { display: inline-flex; align-self: start; min-height: 2.75rem; }
+  #view-overview:not(.waiting-expanded) .before-first-trade :is(.dash-numbers, #ask),
+  #view-overview:not(.waiting-expanded) .before-first-trade ~ #now { display: none; }
+  .guided .setup-progress { display: block; padding-top: .875rem; color: var(--ink-2); font-size: var(--fs-meta); font-weight: 600; }
+  .guided #setup-details { display: inline-flex; min-height: 2.75rem; color: var(--ink-2); }
+  .guided:not(.setup-details-open) .current-step { grid-template-columns: minmax(0,1fr); padding-top: .5rem; }
+  .guided:not(.setup-details-open) .current-step .num { display: none; }
+  .guided:not(.setup-details-open) .current-step .step-body { margin-inline-start: 0; }
+  .guided .current-step .step-status { width: 100%; text-align: start; }
+  .guided.with-draft .guided-review { display: block; font-weight: 600; }
+  .guided.needs-test-funds:not(.setup-details-open) #step-deposit :is(.kv, .step-status, .deposit-title) { display: none; }
+  .guided.needs-test-funds:not(.setup-details-open) .faucet-title { display: inline; }
+  .guided.needs-test-funds:not(.setup-details-open) #test-funds > summary {
+    min-height: 2.75rem; padding: .65rem 1rem; border-radius: var(--r-sm); color: var(--page); background: var(--ink); }
+  .guided.with-draft .flow > .view-account { order: -1; }
+}
+
+.chart-pane { grid-template-rows: auto auto minmax(0,1fr) auto; }
+.chart-pane.is-expanded { grid-template-rows: auto auto minmax(0,1fr) auto; }
+.chart-pane:not(.options-open) :is(#chart-settings,#chart-indicators,#chart-zoom-in,#chart-zoom-out,#chart-source,#chart-source-help,.chart-key) { display: none; }
+.chart-options { justify-self: end; min-height: 2.75rem; }
+.chart-decision { display: flex; align-items: baseline; flex-wrap: wrap; gap: .2rem .75rem; padding: 0 1.25rem .75rem; min-width: 0; }
+.chart-decision span { color: var(--ink-3); font-size: var(--fs-meta); }
+.chart-decision strong { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-weight: 500; overflow-wrap: anywhere; }
+#chart-history > summary, #trade-totals > summary, .trade-preview { min-height: 2.75rem; align-content: center; }
+#chart-history > .decisions { list-style: none; padding: 0; }
+#trades-list .trade { display: block; padding: 0 .75rem; cursor: auto; }
+.trade-preview { display: grid; grid-template-columns: max-content minmax(0,1fr) auto 0.75rem; align-items: center; gap: .5rem; padding: .5rem 0; cursor: pointer; list-style: none; }
+.trade-preview::-webkit-details-marker { display: none; }
+.trade-preview::after { content: ""; width: .75rem; height: .75rem; background: var(--icon-chevron) center / contain no-repeat; }
+.trade-details[open] > summary::after { transform: rotate(180deg); }
+#trades-list .trade-preview > span { grid-column: auto; grid-row: auto; }
+#trades-list .trade-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem 1rem; padding: .5rem 0 1rem; font-size: var(--fs-meta); }
+.trade-meta a { color: var(--ink); text-decoration: underline; text-underline-offset: .18em; }
+@media (min-width: 40.01rem) {
+  .chart-head { grid-template-columns: minmax(0,1fr) auto auto; }
+  .chart-head > .chart-options { grid-column: 2; grid-row: 1; }
+  .chart-head > .chart-utility { grid-column: 3; grid-row: 1; }
+  .chart-head > .chart-controls { grid-column: 1 / -1; grid-row: 2; justify-content: start; gap: 1rem; }
+}
+@media (max-width: 40rem) {
+  .chart-pane, .chart-pane.is-expanded { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto minmax(0,1fr) auto auto; }
+  .chart-pane .chart-head { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: .375rem; padding: .75rem; }
+  body:has(.layout[data-view="chart"]) .chat-launch { right: auto; left: var(--gutter); }
+  body:has(.layout[data-view="chart"]) .chat-teaser { display: none; }
+  .chart-options { width: 2.75rem; padding: 0; }
+  .chart-options span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .chart-options::before { content: ""; width: 1.125rem; height: 1.125rem; background: currentColor; mask: var(--icon-sliders) center / contain no-repeat; }
+  .chart-options[aria-expanded="true"] { background: var(--tint-2); }
+  .chart-head .chart-quote, .chart-head .chart-tools, .chart-head .chart-menu { grid-area: auto; padding: 0; margin: 0; align-self: center; }
+  .chart-head .chart-utility { display: flex; }
+  .chart-head .chart-controls { display: flex; grid-column: 1 / -1; align-items: center; gap: .5rem; }
+  .chart-head .chart-controls > .segmented { grid-area: auto; margin: 0; }
+  .chart-pane > .chart-decision { grid-row: 2; padding: 0 .75rem .625rem; }
+  .chart-pane.options-open .chart-quote { grid-column: 1 / -1; }
+  .chart-pane.options-open .chart-options { justify-self: start; }
+}
+
+/* The hourly round card (rounds.js): two characters on opposite sides, the countdown, a pick. */
+.rounds { gap: 0.75rem; }
+.rounds .pane-head { align-items: baseline; }
+.rounds-phase { margin: 0; color: var(--ink-2, var(--ink)); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+.rounds-duel { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0.75rem; }
+.rounds-side { display: flex; align-items: center; gap: 0.625rem; min-width: 0; margin: 0; padding: 0.625rem; border: 1px solid var(--line); border-radius: 12px; background: var(--tile); }
+.rounds-side img { flex: none; width: 3.5rem; height: 3.5rem; border-radius: 50%; object-fit: cover; }
+.rounds-side figcaption { display: grid; gap: 0.125rem; min-width: 0; }
+.rounds-side.won { border-color: var(--halo); box-shadow: 0 0 0 1px var(--halo) inset; }
+.rounds-call { font-weight: 700; letter-spacing: 0.04em; }
+.rounds-side[data-side="long"] .rounds-call { color: var(--gain); }
+.rounds-side[data-side="short"] .rounds-call { color: var(--loss); }
+.rounds-line { color: var(--ink-3, var(--ink)); font-size: var(--fs-meta); overflow-wrap: anywhere; }
+.rounds-vs { color: var(--ink-3, var(--ink)); font-size: var(--fs-meta); text-transform: uppercase; }
+.rounds-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.rounds-pick { flex: 1 1 10rem; }
+.rounds-pick[data-side="long"] { background: var(--gain); border-color: var(--gain); color: var(--on-halo); }
+.rounds-pick[data-side="short"] { background: var(--loss); border-color: var(--loss); color: var(--on-halo); }
+.rounds-mine { display: grid; gap: 0.375rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+.rounds-now { margin: 0; font-weight: 600; }
+.rounds-history, .rounds-recent { display: grid; gap: 0.25rem; margin: 0; padding: 0; list-style: none; font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+.rounds-history:empty { display: none; }
+.rounds-history li[data-tone="up"] { color: var(--gain); }
+.rounds-history li[data-tone="down"] { color: var(--loss); }
+.rounds-past summary { cursor: pointer; font-size: var(--fs-meta); }
+.rounds-recent { margin-top: 0.375rem; }
+@media (max-width: 560px) {
+  .rounds-duel { grid-template-columns: 1fr; }
+  .rounds-vs { justify-self: center; }
+}

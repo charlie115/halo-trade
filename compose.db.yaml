@@ -126,6 +126,22 @@ services:
     cpus: 12
     mem_limit: 8g
 
+  # The Trading Cup's tracker (docs/RUNBOOK.md 9p): every trade the registered wallets make on
+  # Injective, read from the public indexer every 5 minutes into schema `cup`. No key, no orders.
+  cup:
+    networks: [default, marketdb]
+    image: halo-trade-server:latest
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "halo_trade.cup", "run"]
+    environment:
+      HALO_CUP_SPOT: ${HALO_CUP_SPOT:-}  # "on" also reads spot fills; the cup counts perpetuals only for now
+      HALO_MARKETDB_URL: postgresql://halo_collector:${HALO_MARKETDB_COLLECTOR_PASSWORD:?set HALO_MARKETDB_COLLECTOR_PASSWORD in .env.marketdb}@db:5432/halo_market
+    depends_on:
+      db: {condition: service_healthy}
+    cpus: 1
+    mem_limit: 512m
+
   # The shadow book (docs/RUNBOOK.md 9g): the 20-day breakout followed on 15 coins with no orders.
   # Reads Binance's and Injective's public market data, writes only the lab's tables (halo_lab).
   shadow:

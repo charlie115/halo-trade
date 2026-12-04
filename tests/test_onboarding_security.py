@@ -558,7 +558,7 @@ def test_mainnet_refused_unless_fully_configured(overrides, reason):
 
 
 def test_mainnet_passes_when_fully_configured():
-    validate_settings(Settings(network="mainnet", chain_backend="injective", allow_mainnet=True, grantee_key_path="/k", public_base_url="https://h.test"))
+    validate_settings(Settings(network="mainnet", chain_backend="injective", allow_mainnet=True, grantee_key_path="/k", public_base_url="https://h.test", allowed_wallets="0x" + "1" * 40))
 
 
 def test_create_app_refuses_the_mock_backend_on_mainnet():

@@ -6,6 +6,11 @@ is built only after the previous one is final. "Unknown" is resolved only by `lo
 included means final, and latest height past `timeout_height` without the hash means it never
 executes. At most one tx per signer is open at any time.
 
+Every user's orders share that one signer, so who signs next matters when many wait at once (a sharp
+move wakes many wallets together): a stop, a flatten and a user's own close go before a take-profit
+or a cancel, and those before a new entry (`PRIORITY`). Only a few new entries may wait at a time
+(`MAX_WAITING_ENTRIES`); one more is refused at once, unsigned, rather than holding up the others.
+
 A process restart resumes from the `txs` table: an open row is rebroadcast (if the policy for
 its purpose allows) and resolved exactly as if the process had never died.
 """
@@ -13,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import heapq
+import itertools
 import logging
 import sqlite3
 import time
@@ -44,6 +51,70 @@ RETRY_LIMIT = 6
 # With the grant gone every tx fails, so one attempt per window is all it is worth.
 GRANT_BAD_WINDOW_MS = 300_000
 GRANT_BAD_LIMIT = 1
+
+
+# Who signs first when several wait: protecting an open position, then the rest of a trade, then new trades.
+PRIORITY = {"stop": 0, "flatten": 0, "close": 0, "take": 1, "cancel": 1, "entry": 2}
+PRIORITY_DEFAULT = 1
+PRIORITY_RESOLVE = 0  # re-sending an open tx after a restart: nothing else may sign until it is final
+# New entries waiting for the signer, or holding it, at once. Each entry is followed by its stop and
+# take-profit (higher priority), so each one in line delays the next by about three transactions.
+MAX_WAITING_ENTRIES = 3
+
+
+class PrioritySlot:
+    """One holder at a time, like `asyncio.Lock`, but the waiter with the lowest number goes next, and
+    waiters with the same number go in the order they came. Handing over never leaves it free between."""
+
+    def __init__(self) -> None:
+        self._held = False
+        self._waiters: list[tuple[int, int, asyncio.Future[bool]]] = []
+        self._arrival = itertools.count()
+
+    def locked(self) -> bool:
+        return self._held
+
+    def waiting(self) -> int:
+        return sum(1 for _, _, future in self._waiters if not future.done())
+
+    def try_acquire(self) -> bool:
+        """Takes it at once when it is free and nobody waits. Never waits."""
+        if self._held or self.waiting():
+            return False
+        self._held = True
+        return True
+
+    async def acquire(self, priority: int = PRIORITY_DEFAULT) -> bool:
+        if not self._held and not self.waiting():
+            self._held = True
+            return True
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        heapq.heappush(self._waiters, (priority, next(self._arrival), future))
+        try:
+            await future
+        except BaseException:
+            if future.done() and not future.cancelled():
+                self.release()  # it was handed over just as this waiter gave up: pass it on
+            else:
+                future.cancel()  # left in the heap, skipped when its turn comes
+            raise
+        return True
+
+    def release(self) -> None:
+        if not self._held:
+            raise RuntimeError("release of a slot that is not held")
+        while self._waiters:
+            _, _, future = heapq.heappop(self._waiters)
+            if not future.done():
+                future.set_result(True)  # still held: it passes straight to this waiter
+                return
+        self._held = False
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.release()
 
 
 def grant_bad_key(user_id: int) -> str:
@@ -133,8 +204,9 @@ class TxMachine:
     def __init__(self, ctx: AppContext, *, poll_interval_s: float = 0.5) -> None:
         self.ctx = ctx
         self.poll_interval_s = poll_interval_s
-        # One signing flow at a time. The DB partial unique index is the hard guarantee.
-        self._slot = asyncio.Lock()
+        # One signing flow at a time, most urgent first. The DB partial unique index is the hard guarantee.
+        self._slot = PrioritySlot()
+        self._entries_waiting = 0
 
     @property
     def chain(self) -> ChainBackend:
@@ -219,7 +291,7 @@ class TxMachine:
         row = self.ctx.db.execute(
             "SELECT i.window_id, u.status FROM intents i JOIN users u ON u.id=i.user_id WHERE i.id=?", (tx.intent_id,)
         ).fetchone()
-        if row is None or row["status"] != "active" or kill_switch_on(self.ctx.db):
+        if row is None or not self._entry_allowed(tx.user_id, tx.intent_id, row["status"]) or kill_switch_on(self.ctx.db):
             return False
         return row["window_id"] == self.ctx.clock() // WINDOW_MS
 
@@ -296,18 +368,37 @@ class TxMachine:
         ).fetchone()[0]
         return sent >= limit
 
-    async def _acquire_slot(self, deadline: float) -> None:
+    async def _acquire_slot(self, deadline: float, priority: int = PRIORITY_DEFAULT) -> None:
+        # A free signer is taken at once, however little of the budget is left: `_within` still gives
+        # each call MIN_CALL_S. Only waiting behind another flow is bounded by the deadline.
+        if self._slot.try_acquire():
+            return
         remaining = max(0.0, deadline - time.monotonic())
         try:
-            await asyncio.wait_for(self._slot.acquire(), timeout=remaining)
+            await asyncio.wait_for(self._slot.acquire(priority), timeout=remaining)
         except TimeoutError:
             raise SignerBusy() from None
 
-    def _refuse_stopped_entry(self, user_id: int) -> None:
+    def _entry_allowed(self, user_id: int, intent_id: Optional[int], status: str) -> bool:
+        """An entry goes out for a wallet whose agent is on, or, for an hourly round's own entry
+        (rounds.py), a wallet with its agent off that is still in the rounds. Stopping the agent, or
+        leaving the rounds, stops an entry still waiting for the signer the same way."""
+        if status == "active":
+            return True
+        if status != "paused" or intent_id is None:
+            return False
+        row = self.ctx.db.execute(
+            "SELECT 1 FROM intents i JOIN round_members m ON m.user_id=i.user_id "
+            "WHERE i.id=? AND i.user_id=? AND i.ticket_id LIKE 'round:%' AND m.left_ms IS NULL",
+            (intent_id, user_id),
+        ).fetchone()
+        return row is not None
+
+    def _refuse_stopped_entry(self, user_id: int, intent_id: Optional[int] = None) -> None:
         if kill_switch_on(self.ctx.db):
             raise EntryHalted(ErrorCode.PAUSED)
         status = self.ctx.db.execute("SELECT status FROM users WHERE id=?", (user_id,)).fetchone()["status"]
-        if status != "active":
+        if not self._entry_allowed(user_id, intent_id, status):
             raise EntryHalted(ErrorCode.PAUSED if status == "paused" else ErrorCode.UNAUTHORIZED)
 
     async def send(
@@ -332,11 +423,19 @@ class TxMachine:
         """
         if limited and self._retry_budget_spent(user_id):
             raise SignerBusy()
-        await self._acquire_slot(deadline)
+        entry = purpose == "entry"
+        if entry and self._entries_waiting >= MAX_WAITING_ENTRIES:
+            raise SignerBusy()  # enough new trades are already in line: this one is not signed
+        self._entries_waiting += entry
+        try:
+            await self._acquire_slot(deadline, PRIORITY.get(purpose, PRIORITY_DEFAULT))
+        except BaseException:
+            self._entries_waiting -= entry
+            raise
         try:
             await self._drain_open(deadline)
             if purpose == "entry":
-                self._refuse_stopped_entry(user_id)  # the queue for this slot can be long
+                self._refuse_stopped_entry(user_id, intent_id)  # the queue for this slot can be long
             # The wallet's newest decision receipt rides in the memo: once this tx lands, that decision
             # and every one before it are fixed in public (receipts.py).
             memo, receipt_seq = receipts.memo_for(self.ctx.db, user_id)
@@ -345,6 +444,7 @@ class TxMachine:
             row = await self._broadcast_first(row, deadline)
             return await self.wait_final(row, deadline)
         finally:
+            self._entries_waiting -= entry
             self._slot.release()
 
     @property
@@ -355,7 +455,7 @@ class TxMachine:
         """Watcher entry point: one resolve pass over open rows, unless a flow owns the slot."""
         if self._slot.locked():
             return
-        await self._acquire_slot(time.monotonic() + 0.01)
+        await self._acquire_slot(time.monotonic() + 0.01, PRIORITY_RESOLVE)
         try:
             for row in self.open_txs():
                 await self.resolve(row)

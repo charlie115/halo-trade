@@ -57,8 +57,9 @@ export function createPublish(root, { choice, signedIn, signIn = null, label = "
   form.append(nameLabel, name, lineLabel, line, note, actions);
   const status = node("p", "step-note publish-status");
   status.setAttribute("role", "status");
-  const enter = node("button", "", "Sign in with your wallet to publish");
+  const enter = node("button", "inline publish-open", "Sign in with your wallet to publish");
   enter.type = "button";
+  enter.setAttribute("aria-haspopup", "dialog");
   enter.hidden = true;
   root.append(enter, opener, form, status);
 
@@ -100,8 +101,7 @@ export function createPublish(root, { choice, signedIn, signIn = null, label = "
     failed = null;
     paint();
     try {
-      await signIn();
-      open = true;
+      open = Boolean(await signIn());
     } catch (error) {
       const code = error && error.code ? error.code : "NETWORK";
       failed = { key: keyOf(picked), text: signInErrors[code] || "Signing in did not finish. Try again." };

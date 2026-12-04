@@ -1,6 +1,6 @@
-"""Making a strategy by talking: `POST /strategies/studio`.
+"""Making a strategy by talking: `POST /strategies/studio`, and `POST /strategies/studio/try` without a wallet.
 
-A signed-in wallet (no deposit, no agent) says what it wants in its own words, and a model turns that
+A visitor, or a signed-in wallet (no deposit, no agent), says what it wants in its own words, and a model turns that
 into choices off the same fixed menus as the settings editor. The model can do two things and
 nothing else:
 
@@ -14,7 +14,9 @@ state no result: the numbers on the page come from the replay, not from it. The 
 conversation and sends it back each time; the server keeps none of it.
 
 Costs are bounded twice: each wallet has `chat_daily_limit` messages a day here, and all of them
-together `studio_daily_calls` model calls a day (llm lane "studio").
+together `studio_daily_calls` model calls a day (llm lane "studio"). A visitor with no wallet gets
+GUEST_DAILY_PER_CLIENT messages a day per address (kept only as a hash) and GUEST_PER_MIN a minute, and
+all visitors together `studio_guest_daily`; past those, "STUDIO_SIGN_IN" asks for a wallet to go on.
 
 No `from __future__ import annotations` here: `_denied` hands FastAPI the onboarding module's names
 to read a route's types by, so the request models below must be classes, not strings.
@@ -33,13 +35,16 @@ from .contracts import ErrorCode
 from .context import AppContext
 from .limits import rejected
 from .llm import SERVICE_USER_ID, LLMError
-from .onboarding import NO_STORE, SessionIn, _ctx, _denied, _Deny, _limiter, _network, _require_session, _sha256, _Strict, _write_tx, eth_to_inj
+from .onboarding import NO_STORE, SessionIn, _client_key, _ctx, _denied, _Deny, _limiter, _network, _require_session, _sha256, _Strict, _write_tx, eth_to_inj
 from .strategies import PRESETS
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MESSAGES_PER_MIN = 12  # per session
+GUEST_PER_MIN = 6  # per address, without a wallet
+GUEST_DAILY_PER_CLIENT = 10
+GUESTS_KEY = "guests"  # studio_usage's row for every visitor together (its other rows are wallets or "guest:<hash>")
 TEXT_CHARS = 600
 HISTORY_TURNS = 8
 HISTORY_CHARS = 1000
@@ -68,6 +73,15 @@ class StudioIn(SessionIn):
     text: str = Field(min_length=1, max_length=TEXT_CHARS)
     preset: str = Field(max_length=32)
     tuning: dict[str, Any]  # the draft as the page has it; checked against the menus before anything else
+    history: list[StudioTurn] = Field(default_factory=list, max_length=HISTORY_TURNS)
+
+
+class StudioTryIn(_Strict):
+    """The same message from a visitor with no wallet."""
+
+    text: str = Field(min_length=1, max_length=TEXT_CHARS)
+    preset: str = Field(max_length=32)
+    tuning: dict[str, Any]
     history: list[StudioTurn] = Field(default_factory=list, max_length=HISTORY_TURNS)
 
 
@@ -201,10 +215,44 @@ async def _take_message(ctx: AppContext, eth: str) -> Optional[int]:
     return ctx.settings.chat_daily_limit - used - 1
 
 
+async def _take_guest_message(ctx: AppContext, client: str) -> Optional[int]:
+    """Count one visitor message for this address and for all visitors today. None when either day is
+    used up; else how many this address has left."""
+    day = ctx.clock() // DAY_MS
+    key = "guest:" + _sha256(client)[:24]
+    async with _write_tx(ctx) as db:
+        def used(who: str) -> int:
+            row = db.execute("SELECT messages FROM studio_usage WHERE day_id=? AND eth_address=?", (day, who)).fetchone()
+            return row["messages"] if row else 0
+
+        mine, everyone = used(key), used(GUESTS_KEY)
+        if mine >= GUEST_DAILY_PER_CLIENT or everyone >= ctx.settings.studio_guest_daily:
+            return None
+        for who in (key, GUESTS_KEY):
+            db.execute(
+                "INSERT INTO studio_usage(day_id, eth_address, messages) VALUES (?,?,1) ON CONFLICT(day_id, eth_address) DO UPDATE SET messages=messages+1",
+                (day, who),
+            )
+        db.execute("DELETE FROM studio_usage WHERE day_id<?", (day - 2,))
+    return GUEST_DAILY_PER_CLIENT - mine - 1
+
+
 def _answer(draft: _Draft, text: Optional[str], left: int) -> JSONResponse:
     said = clean_text(text)[:REPLY_CHARS] or (FALLBACK_CHANGED if draft.changed else FALLBACK_EMPTY)
     body = {"ok": True, "reply": said, "preset": draft.preset, "tuning": draft.tuning, "changed": draft.changed, "noted": draft.noted, "left_today": left}
     return JSONResponse(body, headers=NO_STORE)
+
+
+def _draft(ctx: AppContext, preset: str, tuning: dict[str, Any]) -> _Draft:
+    if preset not in PRESETS:
+        raise _Deny(400, "BAD_PRESET")
+    try:
+        draft = _Draft(preset, tunings.normalize(preset, tuning, ctx.settings))
+    except tunings.TuningError as error:
+        raise _Deny(400, "BAD_TUNING", limit=str(error)) from None
+    if ctx.llm is None:
+        raise _Deny(503, "STUDIO_UNAVAILABLE")
+    return draft
 
 
 @router.post("/strategies/studio")
@@ -217,21 +265,36 @@ async def studio(request: Request, body: StudioIn) -> JSONResponse:
     _require_session(ctx, eth_to_inj(body.eth_address), body.session, now)
     if not _limiter(request, "studio_rate_limiter", MESSAGES_PER_MIN).allow(_sha256(body.session), now):
         raise rejected(ErrorCode.RATE_LIMITED, limit=f"per_min={MESSAGES_PER_MIN}")
-    if body.preset not in PRESETS:
-        raise _Deny(400, "BAD_PRESET")
-    try:
-        draft = _Draft(body.preset, tunings.normalize(body.preset, body.tuning, ctx.settings))
-    except tunings.TuningError as error:
-        raise _Deny(400, "BAD_TUNING", limit=str(error)) from None
-    if ctx.llm is None:
-        raise _Deny(503, "STUDIO_UNAVAILABLE")
+    draft = _draft(ctx, body.preset, body.tuning)
     left = await _take_message(ctx, body.eth_address)
     if left is None:
         raise _Deny(429, "STUDIO_DAILY_LIMIT", limit=f"per_day={ctx.settings.chat_daily_limit}")
+    return await _converse(ctx, draft, body.text, body.history, left)
+
+
+@router.post("/strategies/studio/try")
+@_denied
+async def studio_try(request: Request, body: StudioTryIn) -> JSONResponse:
+    """The same, for a visitor who has not connected a wallet: a first rule changed and replayed before
+    any signature. Few a day per address and in all; past that, a wallet goes on (STUDIO_SIGN_IN)."""
+    ctx = _ctx(request)
+    _network(ctx)
+    now = ctx.clock()
+    client = _client_key(request, ctx)
+    if not _limiter(request, "studio_guest_limiter", GUEST_PER_MIN).allow(client, now):
+        raise rejected(ErrorCode.RATE_LIMITED, limit=f"per_min={GUEST_PER_MIN}")
+    draft = _draft(ctx, body.preset, body.tuning)
+    left = await _take_guest_message(ctx, client)
+    if left is None:
+        raise _Deny(429, "STUDIO_SIGN_IN", limit=f"per_day={GUEST_DAILY_PER_CLIENT}")
+    return await _converse(ctx, draft, body.text, body.history, left)
+
+
+async def _converse(ctx: AppContext, draft: _Draft, text: str, history: list[StudioTurn], left: int) -> JSONResponse:
     messages: list[dict[str, Any]] = [
         _system(ctx, draft.preset, draft.tuning),
-        *({"role": turn.role, "content": clean_text(turn.content)} for turn in body.history),
-        {"role": "user", "content": clean_text(body.text)},
+        *({"role": turn.role, "content": clean_text(turn.content)} for turn in history),
+        {"role": "user", "content": clean_text(text)},
     ]
     for _ in range(STEPS):
         if not await llm_lane.take_call(ctx, SERVICE_USER_ID, "studio"):

@@ -53,11 +53,27 @@ class Settings:
     public_base_url: str = field(default_factory=lambda: os.environ.get("HALO_PUBLIC_BASE_URL", "http://127.0.0.1:18080"))
     trusted_proxy: str = field(default_factory=lambda: os.environ.get("HALO_TRUSTED_PROXY", ""))  # comma-separated IPs/CIDRs; empty = none
     max_users: int = field(default_factory=lambda: _int("HALO_MAX_USERS", 20))
+    # Invite only: the wallets (0x addresses, comma-separated) that may join and start an agent. Empty: any
+    # wallet. Required on mainnet (startup.py). A wallet taken off the list can still sign in to stop,
+    # close and revoke; it cannot start again.
+    allowed_wallets: str = field(default_factory=lambda: os.environ.get("HALO_ALLOWED_WALLETS", ""))
     tx_timeout_blocks: int = field(default_factory=lambda: _int("HALO_TX_TIMEOUT_BLOCKS", 20))
     watch_interval_s: int = field(default_factory=lambda: _int("HALO_WATCH_INTERVAL_S", 5))  # wallets with a position or an unfinished order
     watch_flat_interval_s: int = field(default_factory=lambda: _int("HALO_WATCH_FLAT_INTERVAL_S", 60))  # everyone else; 0 means every tick
     watch_concurrency: int = field(default_factory=lambda: _int("HALO_WATCH_CONCURRENCY", 20))
     chain_rps: int = field(default_factory=lambda: _int("HALO_CHAIN_RPS", 15))  # all chain requests, one IP
+    # The Injective endpoints, when not the network's public ones: a paid RPC or our own node. Each empty
+    # keeps the public endpoint. gRPC ones are host:port over TLS; LCD and the Tendermint socket are URLs.
+    chain_grpc: str = field(default_factory=lambda: os.environ.get("HALO_CHAIN_GRPC", ""))
+    chain_exchange_grpc: str = field(default_factory=lambda: os.environ.get("HALO_CHAIN_EXCHANGE_GRPC", ""))
+    chain_explorer_grpc: str = field(default_factory=lambda: os.environ.get("HALO_CHAIN_EXPLORER_GRPC", ""))
+    chain_stream_grpc: str = field(default_factory=lambda: os.environ.get("HALO_CHAIN_STREAM_GRPC", ""))
+    chain_lcd: str = field(default_factory=lambda: os.environ.get("HALO_CHAIN_LCD", ""))
+    chain_tm_websocket: str = field(default_factory=lambda: os.environ.get("HALO_CHAIN_TM_WEBSOCKET", ""))
+    # The chain stream tells which wallets changed in each block, so a read nothing has touched is used
+    # again instead of repeated, for at most `stream_reuse_s`. "0" turns it off: every read is fresh.
+    chain_stream: bool = field(default_factory=lambda: os.environ.get("HALO_CHAIN_STREAM", "1") != "0")
+    stream_reuse_s: int = field(default_factory=lambda: _int("HALO_STREAM_REUSE_S", 60))
     indexer_rps: int = field(default_factory=lambda: _int("HALO_INDEXER_RPS", 30))
     stop_grace_blocks: int = field(default_factory=lambda: _int("HALO_STOP_GRACE_BLOCKS", 5))
     grantee_min_inj: Decimal = field(default_factory=lambda: _dec("HALO_GRANTEE_MIN_INJ", "0.05"))
@@ -113,6 +129,7 @@ class Settings:
     # Making a strategy by talking (studio.py): every wallet's calls together, a day. Each wallet also
     # has chat_daily_limit messages a day there.
     studio_daily_calls: int = field(default_factory=lambda: _int("HALO_STUDIO_DAILY_CALLS", 600))
+    studio_guest_daily: int = field(default_factory=lambda: _int("HALO_STUDIO_GUEST_DAILY", 200))  # messages from visitors with no wallet, all together, UTC day; 0 = sign in to talk
     # HALO_CHAT_ACTS=on: the dashboard's chat acts on what the owner says, at once and with no wallet
     # signature (open, close, stop, start, change settings, a rule for the agent's own trading), and
     # the decision lane reads that rule. For demonstrations on the test network: refused on mainnet.
@@ -126,12 +143,67 @@ class Settings:
     voice_daily_chars: int = field(default_factory=lambda: _int("HALO_VOICE_DAILY_CHARS", 20000))  # all speech, UTC day
     voice_per_min: int = field(default_factory=lambda: _int("HALO_VOICE_PER_MIN", 12))  # lines per client per minute
     voice_daily_hears: int = field(default_factory=lambda: _int("HALO_VOICE_DAILY_HEARS", 400))  # spoken questions turned to text, all owners, UTC day
+    # The example account (/demo) asks aloud and answers aloud, signed in or not. Off by default; its own caps.
+    demo_voice: bool = field(default_factory=lambda: os.environ.get("HALO_DEMO_VOICE", "") == "on")
+    demo_voice_daily_chars: int = field(default_factory=lambda: _int("HALO_DEMO_VOICE_DAILY_CHARS", 10000))  # UTC day
+    demo_voice_daily_hears: int = field(default_factory=lambda: _int("HALO_DEMO_VOICE_DAILY_HEARS", 200))  # UTC day
+    # Bringing USDC from another chain inside the site (bridge.py). HALO_BRIDGE=on shows it in the deposit
+    # step; anything else and no route is asked for and nothing is shown. Amounts are in USD per transfer.
+    # The network fee of the owner's own transactions (deposit, grant, revoke, withdrawal) paid by the
+    # grantee through Injective's fee delegation (gas.py). HALO_PAY_USER_GAS=on offers it.
+    pay_user_gas: bool = field(default_factory=lambda: os.environ.get("HALO_PAY_USER_GAS", "") == "on")
+    pay_user_gas_daily: int = field(default_factory=lambda: _int("HALO_PAY_USER_GAS_DAILY", 12))  # per wallet, UTC day
+    pay_user_gas_global_daily: int = field(default_factory=lambda: _int("HALO_PAY_USER_GAS_GLOBAL_DAILY", 2000))  # every wallet together
+    bridge_on: bool = field(default_factory=lambda: os.environ.get("HALO_BRIDGE", "") == "on")
+    bridge_min_usd: Decimal = field(default_factory=lambda: _dec("HALO_BRIDGE_MIN_USD", "5"))
+    bridge_max_usd: Decimal = field(default_factory=lambda: _dec("HALO_BRIDGE_MAX_USD", "250"))
+    # deBridge takes a flat fee in the source chain's coin (0.005 BNB) on top of its share, so a small transfer loses most to it.
+    bridge_debridge_min_usd: Decimal = field(default_factory=lambda: _dec("HALO_BRIDGE_DEBRIDGE_MIN_USD", "50"))
+    bridge_wallet_daily: int = field(default_factory=lambda: _int("HALO_BRIDGE_WALLET_DAILY", 6))  # transfers one wallet may send, UTC day
+    # Our referral code at deBridge: written into each order on chain, so the orders that came through
+    # this site can be told apart by anyone. Empty: orders carry none.
+    bridge_debridge_referral: str = field(default_factory=lambda: os.environ.get("HALO_BRIDGE_DEBRIDGE_REFERRAL", ""))
+    bridge_skip_key: str = field(default_factory=lambda: os.environ.get("HALO_BRIDGE_SKIP_KEY", ""), repr=False)  # Skip Go API key; empty uses its keyless limits
+    # LI.FI (mainnet only): the quick route for USDC, and USDT or ETH swapped into USDC on the way. It
+    # keeps about 0.3%, with a floor that makes a very small transfer dear, hence its own minimum.
+    bridge_lifi_min_usd: Decimal = field(default_factory=lambda: _dec("HALO_BRIDGE_LIFI_MIN_USD", "10"))
+    # Without a key LI.FI answers one address about 75 quotes in two hours, for every visitor together.
+    bridge_lifi_key: str = field(default_factory=lambda: os.environ.get("HALO_BRIDGE_LIFI_KEY", ""), repr=False)
+    # The name each transfer carries on chain (LI.FI's own event names it), so those that came through this site can be told apart.
+    bridge_lifi_integrator: str = field(default_factory=lambda: os.environ.get("HALO_BRIDGE_LIFI_INTEGRATOR", "halotrade"))
+    # Connecting a wallet app through Reown's AppKit (WalletConnect), as HaloArena's site does: the
+    # project's id from Reown's dashboard. It is public, sent to every page. Empty: that way of
+    # connecting is not offered and the page's security policy names none of Reown's addresses.
+    reown_project_id: str = field(default_factory=lambda: os.environ.get("HALO_REOWN_PROJECT_ID", ""))
     characters_dir: str = field(default_factory=lambda: os.environ.get("HALO_CHARACTERS_DIR", ""))  # empty: the repository's characters/
     # A folder holding Live2D's Cubism Core and Web Framework (vendor/live2dcubismcore@6.0.1/,
     # vendor/cubism-framework@5-r.5/), served at /vendor/. Empty: no Live2D player. Live2D's files are
     # not in the repository: their licence allows development, and publishing needs a release licence.
     live2d_vendor_dir: str = field(default_factory=lambda: os.environ.get("HALO_LIVE2D_VENDOR_DIR", ""))
+    # Hourly rounds (rounds.py, docs/ROUNDS.md). HALO_ROUNDS=on runs them; anything else and no round
+    # opens, no pick is taken and the page shows none. A joined wallet's position is its balance times
+    # `rounds_size_mult` (never above HALO_MAX_LEVERAGE), with a stop `rounds_stop_pct` away.
+    rounds_on: bool = field(default_factory=lambda: os.environ.get("HALO_ROUNDS", "") == "on")
+    rounds_size_mult: Decimal = field(default_factory=lambda: _dec("HALO_ROUNDS_SIZE_MULT", "2"))
+    rounds_stop_pct: Decimal = field(default_factory=lambda: _dec("HALO_ROUNDS_STOP_PCT", "0.05"))
+    rounds_daily_loss: Decimal = field(default_factory=lambda: _dec("HALO_ROUNDS_DAILY_LOSS", "0.10"))  # realized, of the UTC day's start
+    rounds_seats: int = field(default_factory=lambda: _int("HALO_ROUNDS_SEATS", 150))  # picks one round takes
+    rounds_max_members: int = field(default_factory=lambda: _int("HALO_ROUNDS_MAX_MEMBERS", 300))
+    # The first round's hour, "2026-12-06T03" (UTC). Empty: the next hour once rounds are on.
+    rounds_from: str = field(default_factory=lambda: os.environ.get("HALO_ROUNDS_FROM", ""))
+    # Hours with no round, comma-separated "2026-12-09T18,2026-12-09T19" (UTC): a scheduled news release.
+    rounds_skip: str = field(default_factory=lambda: os.environ.get("HALO_ROUNDS_SKIP", ""))
     risk: Risk = field(default_factory=Risk)
+
+    @property
+    def chain_endpoints(self) -> dict[str, str]:
+        """The endpoints set to replace the network's public ones, by the SDK's own names."""
+        named = {
+            "grpc_endpoint": self.chain_grpc, "grpc_exchange_endpoint": self.chain_exchange_grpc,
+            "grpc_explorer_endpoint": self.chain_explorer_grpc, "chain_stream_endpoint": self.chain_stream_grpc,
+            "lcd_endpoint": self.chain_lcd, "tm_websocket_endpoint": self.chain_tm_websocket,
+        }
+        return {name: value for name, value in named.items() if value}
 
     @property
     def llm_configured(self) -> bool:

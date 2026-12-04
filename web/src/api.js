@@ -32,6 +32,10 @@ export function getConfig() {
   return request("/onboard/config");
 }
 
+export function getMarketReadiness() {
+  return request("/onboard/market-readiness", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+}
+
 // Hourly candles from the server's usual source are the plain address; the rest name themselves.
 export function getCandles(interval = "1h", source = "") {
   const query = [interval === "1h" ? "" : `interval=${interval}`, source ? `source=${source}` : ""].filter(Boolean).join("&");
@@ -65,6 +69,11 @@ export function studioSay(payload) {
   return post("/strategies/studio", payload);
 }
 
+// The same, before a wallet is connected: a few a day per visitor.
+export function studioTry(payload) {
+  return post("/strategies/studio/try", payload);
+}
+
 // The agent's voice module calls a few endpoints by name: a GET without a body, a POST with one.
 export function call(path, payload) {
   // Character lists and tour indexes keep their URLs when a name or recording changes.
@@ -74,7 +83,8 @@ export function call(path, payload) {
 export const api = {
   // `preset` and `tuning` go with `resume` only: JSON drops them when undefined, and the server refuses them elsewhere.
   start: (eth_address, action, preset, tuning) => post("/onboard/start", { eth_address, action, preset, tuning }),
-  verify: (eth_address, signature) => post("/onboard/verify", { eth_address, signature }),
+  gas: (eth_address, session, typed_data) => post("/onboard/gas", { eth_address, session, typed_data }),
+  verify: (eth_address, signature, wallet_app = null) => post("/onboard/verify", { eth_address, signature, ...(wallet_app ? { wallet_app } : {}) }),
   status: (eth_address, session) => post("/onboard/status", { eth_address, session }),
   complete: (eth_address, session) => post("/onboard/complete", { eth_address, session }),
   pause: (eth_address, signature) => post("/onboard/pause", { eth_address, signature }),
@@ -90,5 +100,15 @@ export const api = {
   chatHistory: (eth_address, session) => post("/onboard/chat/history", { eth_address, session }),
   receipts: (eth_address, session, from_seq, to_seq) => post("/onboard/receipts", { eth_address, session, from_seq, to_seq }),
   // Opens the account's record to anyone with its address (/record/<address>), or closes it again.
-  recordPublish: (eth_address, session, isPublic) => post("/onboard/record/publish", { eth_address, session, public: isPublic }),
+  recordPublish: (eth_address, session, isPublic) => post("/onboard/record/publish", { eth_address, session, public: isPublic }),  // USDC from another chain (bring.js). Each transfer is quoted, checked and followed by the server.
+  bridgeSources: (eth_address, session) => post("/bridge/sources", { eth_address, session }),
+  bridgeQuote: (eth_address, session, chain_id, token, amount, fast = false) => post("/bridge/quote", { eth_address, session, chain_id, token, amount, fast }),
+  bridgeSent: (eth_address, session, id, tx_hash) => post("/bridge/sent", { eth_address, session, id, tx_hash }),
+  bridgeStatus: (eth_address, session, id) => post("/bridge/status", { eth_address, session, id }),
+  // Hourly rounds (rounds.js). The token comes from joining, with the wallet's signature of `rounds`.
+  roundsNow: () => request("/rounds/now", { cache: "no-store" }),
+  roundsJoin: (eth_address, signature) => post("/rounds/join", { eth_address, signature }),
+  roundsPick: (eth_address, token, round_id, side) => post("/rounds/pick", { eth_address, token, round_id, side }),
+  roundsMe: (eth_address, token) => post("/rounds/me", { eth_address, token }),
+  roundsLeave: (eth_address, token) => post("/rounds/leave", { eth_address, token }),
 };

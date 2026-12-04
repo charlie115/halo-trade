@@ -110,6 +110,19 @@ async def test_routes_are_reachable_through_the_app(b):
     assert (await b.client.get("/stats.json")).status_code == 200
 
 
+async def test_first_trade_book_needs_two_sides_and_a_fresh_read(b):
+    url = "/onboard/market-readiness"
+    b.chain.set_book_depth(ask=Decimal("0"))
+    assert (await b.client.get(url)).json()["book"] == "thin"
+    b.chain.set_book_depth(ask=Decimal("500"))
+    assert (await b.client.get(url)).json()["book"] == "thin"  # shared across visitors
+    b.clock.advance(11_000)
+    assert (await b.client.get(url)).json()["book"] == "two_sided"
+    b.chain.freeze_market_data()
+    b.clock.advance(30_000)
+    assert (await b.client.get(url)).json() == {"ok": True, "book": "unknown", "valid_for_ms": 0}
+
+
 async def test_a_token_authenticates_and_revoke_kills_it(b):
     wallet, _ = await b.onboarded()
     token = b.issue_token(wallet)
@@ -560,3 +573,25 @@ def test_the_servers_grant_cannot_withdraw():
 
     urls = " ".join(f"{spec.authz_type_url} {spec.msg_type_url}" for spec in grants.REQUIRED_GRANTS).lower()
     assert "withdraw" not in urls and "send" not in urls and "transfer" not in urls
+
+
+# ---------------------------------------------------------------------- which wallet app signed in
+
+
+async def test_a_sign_in_records_the_wallet_app_it_names_and_counts_each_time():
+    bench = Bench()
+    wallet = Account.create()
+    for app in ("bitget-extension", "bitget-extension", "Bitget Wallet"):
+        proof = await bench.proof(wallet, "onboard")
+        verified = await bench.client.post("/onboard/verify", json={**proof, "wallet_app": app})
+        assert verified.status_code == 200, verified.text
+    rows = bench.ctx.db.execute("SELECT app, sign_ins FROM wallet_apps ORDER BY app").fetchall()
+    assert [(row["app"], row["sign_ins"]) for row in rows] == [("bitget wallet", 1), ("bitget-extension", 2)]
+    # Said nothing, or something that is not a name: nothing kept, and the sign-in goes through as before.
+    for app in (None, "<script>", "   "):
+        proof = await bench.proof(wallet, "onboard")
+        body = {**proof, **({"wallet_app": app} if app is not None else {})}
+        assert (await bench.client.post("/onboard/verify", json=body)).status_code == 200
+    assert bench.ctx.db.execute("SELECT COUNT(*) FROM wallet_apps").fetchone()[0] == 3  # "<script>" leaves "script"
+    too_long = await bench.client.post("/onboard/verify", json={**await bench.proof(wallet, "onboard"), "wallet_app": "x" * 41})
+    assert too_long.status_code == 422

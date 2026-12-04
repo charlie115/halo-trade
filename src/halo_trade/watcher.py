@@ -15,16 +15,21 @@ from decimal import Decimal
 from typing import Awaitable, Callable, Optional
 
 from . import alerts, backup, limits
-from .chain.base import Account, ChainUnavailable, Side
+from .chain.base import Account, ChainUnavailable, Side, shared_positions
 from .config import WINDOW_MS
 from .service import DAY_MS, PRE_PROTECT_STAGES, Intent, Service, User, live_stop, window_of
 from .txmachine import SignerBusy, grant_bad_key, transaction
 
 logger = logging.getLogger(__name__)
 
-SNAPSHOT_INTERVAL_MS = 60_000
+SNAPSHOT_INTERVAL_MS = 60_000  # how often a wallet's equity is looked at and its risk state moved on
+SNAPSHOT_UNCHANGED_MS = 900_000  # a value that has not changed is written again only this often
+THIN_AGE_MS = 30 * 86_400_000  # a skipped check's numbers are dropped from its row after this (its receipt keeps them)
+THIN_BATCH = 20_000  # rows looked at per hourly pass, so the write lock is never held long
+THIN_LAST_KEY = "watcher_thinned_upto_id"
 UNKNOWN_ALERT_AGE_MS = 120_000
-GRANT_CHECK_INTERVAL_MS = 60_000
+GRANT_CHECK_INTERVAL_MS = 60_000  # a wallet with something open
+GRANT_CHECK_QUIET_MS = 300_000  # a wallet with nothing open: a lost grant there can only stop the next entry
 GAS_CHECK_INTERVAL_MS = 60_000
 USER_STEP_GRACE_S = 0.5  # on top of the user budget, before a stalled step is abandoned
 PURGE_INTERVAL_MS = 3_600_000
@@ -32,6 +37,7 @@ PURGE_AGE_MS = 7 * DAY_MS
 PURGE_LAST_KEY = "watcher_last_purge_ms"  # persisted, so a restart loop cannot purge more often
 GRANT_WARN_LEFT_MS = 3 * DAY_MS
 THROTTLE_ALERT_MS = 3_600_000  # one alert per hour while a node keeps refusing us
+STREAM_DOWN_ALERT_MS = 600_000  # the chain stream down this long is reported (hourly while it lasts)
 APP_BACKUP_CHECK_MS = 600_000
 APP_BACKUP_STALE_MS = 3 * 3_600_000  # copies are hourly: two missed in a row is not yet news
 BEAT_DURING_TICK_S = 15.0  # a long tick over many wallets is progress, not a stalled watcher
@@ -60,9 +66,12 @@ class Watcher:
         self._backup_watch_since_ms: Optional[int] = None  # a server just started may predate its first copy
         self._tick_ms = 0  # one time for the whole tick, so "about once a minute" does not drift
         self._next_flat_poll_ms: dict[int, int] = {}
+        self._fast_now: set[int] = set()  # this tick's wallets with something open
+        self._equity_looked_ms: dict[int, int] = {}  # when each wallet's equity was last looked at
         self._holding: set[int] = set()  # the last read showed a position
         self._tick_accounts: dict[int, Account] = {}  # read this tick: later steps reuse them
         self._throttled_seen = 0
+        self._stream_down_since: Optional[int] = None
         self._beat_at = 0.0
 
     @property
@@ -113,6 +122,7 @@ class Watcher:
         await self._for_each(users, self._check_user, limit_s)
         await self._for_each(users, self._snapshot_equity, limit_s)
         await self._guard(self._alert_throttled())
+        await self._guard(self._alert_stream_down())
         await self._guard(self._purge_old_rows())
         await self._guard(self._check_app_backup())
         await self._heartbeat()
@@ -172,6 +182,7 @@ class Watcher:
 
     def _due_users(self) -> list[User]:
         fast = self._fast_users()
+        self._fast_now = fast
         due = []
         for user in self._users():
             if user.id in fast or self._tick_ms >= self._next_flat_poll_ms.get(user.id, 0):
@@ -209,7 +220,11 @@ class Watcher:
         await self._check_grant(user, account)
 
     async def _read_for_tick(self, user: User) -> Account:
-        account = await self.service.read_account(user)
+        if user.id in self._fast_now:
+            account = await self.service.read_account(user)
+        else:
+            with shared_positions():  # nothing open: its position may come from the market-wide read
+                account = await self.service.read_account(user)
         self._tick_accounts[user.id] = account
         if account.position is None:
             self._holding.discard(user.id)
@@ -334,6 +349,23 @@ class Watcher:
             detail=f"total={total}", dedupe_key=f"chain_throttled:{self._tick_ms // THROTTLE_ALERT_MS}",
         )
 
+    async def _alert_stream_down(self) -> None:
+        """Without the chain stream every read is a fresh one: nothing is missed, but reads go back
+        to what they were and can meet the node's rate limit. Said once it has lasted a while."""
+        status_of = getattr(self.service.chain, "stream_status", None)
+        status = status_of() if status_of is not None and self.ctx.settings.chain_stream else None
+        if status is None or status["healthy"] or not status["wanted"]:
+            self._stream_down_since = None
+            return
+        if self._stream_down_since is None:
+            self._stream_down_since = self._tick_ms
+        if self._tick_ms - self._stream_down_since >= STREAM_DOWN_ALERT_MS:
+            await alerts.raise_alert(
+                self.ctx, level="warning", kind="chain_stream_down",
+                detail=f"down_ms={self._tick_ms - self._stream_down_since} reconnects={status['reconnects']}",
+                dedupe_key=f"chain_stream_down:{self._tick_ms // THROTTLE_ALERT_MS}",
+            )
+
     async def _check_grantee_gas(self) -> None:
         now = self.ctx.clock()
         if self._gas_checked_ms is not None and now - self._gas_checked_ms < GAS_CHECK_INTERVAL_MS:
@@ -366,7 +398,8 @@ class Watcher:
     async def _check_grant(self, user: User, account: Account) -> None:
         row = self.conn.execute("SELECT grant_checked_ms FROM users WHERE id=?", (user.id,)).fetchone()
         now = self._tick_ms
-        if row["grant_checked_ms"] is not None and now - row["grant_checked_ms"] < GRANT_CHECK_INTERVAL_MS:
+        every = GRANT_CHECK_INTERVAL_MS if user.id in self._fast_now else GRANT_CHECK_QUIET_MS
+        if row["grant_checked_ms"] is not None and now - row["grant_checked_ms"] < every:
             return
         grant = await self.service.chain.check_grant(user.inj_address, user.subaccount_id)
         if grant.ok:
@@ -402,7 +435,25 @@ class Watcher:
                 conn.execute("DELETE FROM tickets WHERE created_ms<? AND (used_ms IS NOT NULL OR expires_ms<=?)", (cutoff, now))
                 conn.execute("DELETE FROM chat_turns WHERE created_ms<?", (cutoff,))
                 conn.execute("DELETE FROM chat_events WHERE created_ms<?", (cutoff,))
+                self._thin_skipped(conn, now)
         await self.service._kv_set(PURGE_LAST_KEY, str(now))
+
+    def _thin_skipped(self, conn: sqlite3.Connection, now: int) -> None:
+        """Drops the numbers of skipped checks older than THIN_AGE_MS from their rows, a batch an hour.
+        The row stays, and its receipt keeps the same numbers untouched: the public record is whole."""
+        start = int(self.service._kv_get(THIN_LAST_KEY) or 0)
+        ids = [row[0] for row in conn.execute(
+            "SELECT id FROM agent_decisions WHERE id>? AND created_ms<? ORDER BY id LIMIT ?", (start, now - THIN_AGE_MS, THIN_BATCH)
+        )]
+        if not ids:
+            return
+        conn.execute(
+            "UPDATE agent_decisions SET snapshot=NULL WHERE id BETWEEN ? AND ? AND outcome='skipped' AND created_ms<? AND snapshot IS NOT NULL",
+            (ids[0], ids[-1], now - THIN_AGE_MS),
+        )
+        conn.execute(
+            "INSERT INTO system_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (THIN_LAST_KEY, str(ids[-1]))
+        )
 
     # ------------------------------------------------------------------ equity
     def _last_snapshot(self, user_id: int) -> Optional[_Snapshot]:
@@ -438,8 +489,10 @@ class Watcher:
     async def _snapshot_equity(self, user: User) -> None:
         now = self._tick_ms
         last = self._last_snapshot(user.id)
-        if last is not None and now - last.ts_ms < SNAPSHOT_INTERVAL_MS:
+        looked = self._equity_looked_ms.get(user.id, last.ts_ms if last is not None else None)
+        if looked is not None and now - looked < SNAPSHOT_INTERVAL_MS:
             return
+        self._equity_looked_ms[user.id] = now
         account = self._tick_accounts.get(user.id) or await self._read_for_tick(user)
         flat = account.position is None
         balance = account.equity if flat else account.equity - account.position.unrealized_pnl
@@ -458,10 +511,14 @@ class Watcher:
                     balance=balance,
                     rebase_from=self._last_nonzero_balance(user.id),
                 )
-                conn.execute(
-                    "INSERT OR REPLACE INTO equity_snapshots (user_id, ts_ms, equity, flat, balance) VALUES (?,?,?,?,?)",
-                    (user.id, now, str(account.equity), 1 if flat else 0, str(balance)),
-                )
+                # A quiet wallet's value rarely moves: a row only when it does, or every SNAPSHOT_UNCHANGED_MS.
+                # The risk state above still moves on every minute.
+                same = last is not None and (last.equity, last.flat, last.balance) == (account.equity, flat, balance)
+                if not same or now - last.ts_ms >= SNAPSHOT_UNCHANGED_MS:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO equity_snapshots (user_id, ts_ms, equity, flat, balance) VALUES (?,?,?,?,?)",
+                        (user.id, now, str(account.equity), 1 if flat else 0, str(balance)),
+                    )
                 self.service._write_risk(conn, user.id, new_state)
         await self._pause_if_below_minimum(user, account)
 

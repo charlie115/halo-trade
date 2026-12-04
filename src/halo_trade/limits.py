@@ -44,6 +44,8 @@ STATUS_BY_CODE: dict[ErrorCode, int] = {
     ErrorCode.TICKET_NOT_FOUND: 404,
     ErrorCode.RATE_LIMITED: 429,
     ErrorCode.CHAIN_REJECTED: 502,
+    ErrorCode.SIGNER_BUSY: 503,
+    ErrorCode.AGENT_RUNNING: 409,
     ErrorCode.INTERNAL: 500,
 }
 
@@ -274,6 +276,53 @@ STATE_CHECKS: tuple[Check, ...] = (
     check_daily_loss,
     check_drawdown,
     check_over_cap,
+)
+
+
+# Hourly rounds (rounds.py). A round entry has no observation, no ticket and no menu: the server
+# chose its side from the owner's pick, and its size and stop from the round's rules.
+
+def check_round_status(x: EntryInputs) -> Optional[Rejection]:
+    """A round trades a wallet whose AI agent is off. An agent that is on keeps the wallet."""
+    if x.user_status == "paused":
+        return None
+    if x.user_status == "active":
+        return Rejection(ErrorCode.AGENT_RUNNING, "user_status=active")
+    return Rejection(ErrorCode.UNAUTHORIZED, f"user_status={x.user_status}")
+
+
+def check_round_side(x: EntryInputs) -> Optional[Rejection]:
+    return None if x.side in ("long", "short") else Rejection(ErrorCode.INVALID_INTENT, "side=long|short")
+
+
+def check_round_daily_loss(x: EntryInputs) -> Optional[Rejection]:
+    """Only what was lost today, flat: a round's size is fixed, so its worst case is not held against
+    what is left of the day (the agent's rule would end a wallet's day after one losing round)."""
+    if x.day_start_equity <= 0:
+        return None
+    if (x.day_start_equity - x.equity) / x.day_start_equity >= x.daily_loss_limit:
+        return Rejection(ErrorCode.DAILY_LOSS_LIMIT, f"daily_loss={x.daily_loss_limit}")
+    return None
+
+
+# The agent's checks without the observation, the menu, the cooldown after a loss and the worst-loss
+# fit, which a round does not use (docs/ROUNDS.md). The rest are the same functions in the same order.
+ROUND_CHECKS: tuple[Check, ...] = (
+    check_kill_switch,
+    check_round_status,
+    check_grant,
+    check_grantee_gas,
+    check_market_fresh,
+    check_round_side,
+    check_stop_price,
+    check_no_position,
+    check_window_unused,
+    check_round_daily_loss,
+    check_drawdown,
+    check_over_cap,
+    check_size,
+    check_balance,
+    check_depth,
 )
 
 

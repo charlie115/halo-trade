@@ -1,0 +1,75 @@
+{
+ "transfers": [
+  {
+   "state": "STATE_COMPLETED_SUCCESS",
+   "transfer_sequence": [
+    {
+     "cctp_transfer_v2": {
+      "from_chain_id": "42161",
+      "to_chain_id": "1776",
+      "state": "CCTP_TRANSFER_RECEIVED",
+      "txs": {
+       "send_tx": {
+        "chain_id": "42161",
+        "tx_hash": "0xF166D00C11112B752AA71EF862E49FC60E9E6137EADCCDA6D0CB32009B819778",
+        "explorer_link": "https://arbiscan.io/tx/0xF166D00C11112B752AA71EF862E49FC60E9E6137EADCCDA6D0CB32009B819778",
+        "on_chain_at": "2026-12-03T07:21:32Z"
+       },
+       "receive_tx": {
+        "chain_id": "1776",
+        "tx_hash": "0xb2fc622fe70a4a0613fdd8a0954b91e6c98bdcf0fb7630c4effcd0ee0e3dcacf",
+        "explorer_link": "https://blockscout.injective.network/tx/0xb2fc622fe70a4a0613fdd8a0954b91e6c98bdcf0fb7630c4effcd0ee0e3dcacf",
+        "on_chain_at": "2026-12-03T07:38:13Z"
+       }
+      },
+      "src_chain_id": "42161",
+      "dst_chain_id": "1776"
+     }
+    }
+   ],
+   "next_blocking_transfer": null,
+   "transfer_asset_release": {
+    "chain_id": "1776",
+    "denom": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+    "amount": "1503749664",
+    "released": true
+   },
+   "error": null
+  }
+ ],
+ "state": "STATE_COMPLETED_SUCCESS",
+ "next_blocking_transfer": null,
+ "transfer_asset_release": {
+  "chain_id": "1776",
+  "denom": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+  "amount": "1503749664",
+  "released": true
+ },
+ "error": null,
+ "transfer_sequence": [
+  {
+   "cctp_transfer_v2": {
+    "from_chain_id": "42161",
+    "to_chain_id": "1776",
+    "state": "CCTP_TRANSFER_RECEIVED",
+    "txs": {
+     "send_tx": {
+      "chain_id": "42161",
+      "tx_hash": "0xF166D00C11112B752AA71EF862E49FC60E9E6137EADCCDA6D0CB32009B819778",
+      "explorer_link": "https://arbiscan.io/tx/0xF166D00C11112B752AA71EF862E49FC60E9E6137EADCCDA6D0CB32009B819778",
+      "on_chain_at": "2026-12-03T07:21:32Z"
+     },
+     "receive_tx": {
+      "chain_id": "1776",
+      "tx_hash": "0xb2fc622fe70a4a0613fdd8a0954b91e6c98bdcf0fb7630c4effcd0ee0e3dcacf",
+      "explorer_link": "https://blockscout.injective.network/tx/0xb2fc622fe70a4a0613fdd8a0954b91e6c98bdcf0fb7630c4effcd0ee0e3dcacf",
+      "on_chain_at": "2026-12-03T07:38:13Z"
+     }
+    },
+    "src_chain_id": "42161",
+    "dst_chain_id": "1776"
+   }
+  }
+ ],
+ "status": "STATE_COMPLETED"
+}

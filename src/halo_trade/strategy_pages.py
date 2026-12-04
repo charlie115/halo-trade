@@ -21,14 +21,16 @@ No `from __future__ import annotations` here: `_denied` hands FastAPI the onboar
 to read a route's types by, so the request models below must be classes, not strings.
 """
 import hashlib
+import html
 import json
 import re
 import unicodedata
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import Field
 
 from . import backtest, tuning as tunings
@@ -45,11 +47,13 @@ from .onboarding import (
     _limiter,
     _network,
     _require_session,
+    _security_headers,
     _sha256,
     _write_tx,
     eth_to_inj,
     page_response,
     replay,
+    STATIC_DIR,
 )
 from .strategies import PRESETS
 
@@ -71,6 +75,12 @@ RECENT_DAYS = 30  # what the result card shows while a strategy is newer than it
 LINE_POINTS = 120  # the most points one line of the result card carries
 TREE_RESULTS_MAX = 20  # the newest strategies the tree replays since they went up; older ones say "open its page"
 CACHE = {"Cache-Control": "public, max-age=30"}
+# What a link to a strategy shows where it is pasted (a chat, a post): its name, what it changed, and
+# one card image for every strategy (share/card.html says how it was drawn).
+SHARE_CARD = Path(__file__).resolve().parent / "share" / "card.png"
+SHARE_CARD_PATH = "/share/card.png"
+SHARE_TEXT_MAX = 200
+SHARE_CHANGES_MAX = 3
 
 _ID_RE = re.compile(r"[0-9a-f]{16}")
 # Words that make a link or an address, however they are spaced or written (the text is NFKC first).
@@ -411,28 +421,40 @@ def _hold_line(answer: dict[str, Any], start: int) -> list[list[float]]:
 async def _result(request: Request, ctx: AppContext, row: Any, tuning: dict[str, Any], parent: Optional[Any], theirs: Optional[dict[str, Any]]) -> dict[str, Any]:
     """The one result the page leads with: these rules against the ones they were made from (its parent,
     or its preset as designed) and against holding BTC, all replayed on the same prices with 100 USDC.
-    The stretch is the one since it went up; while that is under an hour, the last RECENT_DAYS days."""
+    The stretch is the one since it was published. Under an hour old (`recent_because` "new"), or with
+    no trade on either side since then ("quiet"), it is the last RECENT_DAYS days instead: a comparison
+    of two strategies that have not traded says nothing about the change."""
     start, end, capped = _since_window(ctx, row)
-    window = "since"
-    if end - start < backtest.HOUR_MS:
-        window, start, capped = "recent", end - RECENT_DAYS * backtest.DAY_MS, False
     if parent is not None and theirs is not None:
         base_preset, base, base_name, base_path = parent["preset"], theirs, parent["name"], path_of(parent["id"])
     else:
         base_preset, base, base_path = row["preset"], tunings.defaults(row["preset"], ctx.settings), None
         base_name = f"{PRESETS[row['preset']].name if row['preset'] in PRESETS else row['preset']} as designed"
-    out: dict[str, Any] = {"window": window, "from_ms": start, "to_ms": end, "capped": capped, "base_kind": "parent" if base_path else "preset", "base_name": base_name, "base_path": base_path}
-    try:
-        mine = await replay(request, ctx, row["preset"], tuning, days=SINCE_DAYS, start=start, end=end, equity=SINCE_EQUITY)
-        theirs_answer = await replay(request, ctx, base_preset, base, days=SINCE_DAYS, start=start, end=end, equity=SINCE_EQUITY)
-    except _Deny as deny:
-        return {**out, "error": deny.code}
-    return {
-        **out,
-        "this": _brief(mine["summary"]),
-        "base": _brief(theirs_answer["summary"]),
-        "lines": {"this": _line(mine["curve"]), "base": _line(theirs_answer["curve"]), "hold": _hold_line(mine, start)},
-    }
+
+    async def compare(window: str, start: int, capped: bool) -> dict[str, Any]:
+        out: dict[str, Any] = {"window": window, "from_ms": start, "to_ms": end, "capped": capped, "base_kind": "parent" if base_path else "preset", "base_name": base_name, "base_path": base_path}
+        try:
+            mine = await replay(request, ctx, row["preset"], tuning, days=SINCE_DAYS, start=start, end=end, equity=SINCE_EQUITY)
+            theirs_answer = await replay(request, ctx, base_preset, base, days=SINCE_DAYS, start=start, end=end, equity=SINCE_EQUITY)
+        except _Deny as deny:
+            return {**out, "error": deny.code}
+        return {
+            **out,
+            "this": _brief(mine["summary"]),
+            "base": _brief(theirs_answer["summary"]),
+            "lines": {"this": _line(mine["curve"]), "base": _line(theirs_answer["curve"]), "hold": _hold_line(mine, start)},
+        }
+
+    recent_start = end - RECENT_DAYS * backtest.DAY_MS
+    if end - start < backtest.HOUR_MS:
+        return {**await compare("recent", recent_start, False), "recent_because": "new"}
+    since = await compare("since", start, capped)
+    if since.get("error") or since["this"]["trades"] or since["base"]["trades"]:
+        return since
+    recent = await compare("recent", recent_start, False)
+    if recent.get("error"):
+        return since
+    return {**recent, "recent_because": "quiet", "since_from_ms": start}
 
 
 @router.get("/strategies/tree.json")
@@ -461,12 +483,98 @@ async def tree(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "network": ctx.settings.network, "presets": presets, "nodes": nodes}, headers=CACHE)
 
 
+def _short(text: str, limit: int = SHARE_TEXT_MAX) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def share_text(ctx: AppContext, row: Any) -> tuple[str, str]:
+    """(title, description) for a link to one strategy: its name and what it was made from, then what
+    it changed from there, in the editor's own words, and its author's line if it has one."""
+    parent = None
+    if row["parent_id"] is not None:
+        parent = ctx.db.execute("SELECT * FROM shared_strategies WHERE id=? AND hidden_ms IS NULL", (row["parent_id"],)).fetchone()
+    origin = parent["name"] if parent is not None else (PRESETS[row["preset"]].name if row["preset"] in PRESETS else row["preset"])
+    changes = _own_changes(ctx, row, parent)
+    said = "; ".join(f"{change['label']} {change['from']} → {change['to']}" for change in changes[:SHARE_CHANGES_MAX])
+    if len(changes) > SHARE_CHANGES_MAX:
+        said += f"; {len(changes) - SHARE_CHANGES_MAX} more"
+    parts = [f"Changed from {origin}: {said}." if said else f"The same rules as {origin}."]
+    if row["description"]:
+        parts.append(str(row["description"]).strip())
+    parts.append("Replay it against the original on the same prices.")
+    return _short(f"{row['name']}, made from {origin}", 90), _short(" ".join(parts))
+
+
+def _shared_page(ctx: AppContext, name: str, title: str, description: str, path: str) -> Response:
+    """The page with its own title and the tags a pasted link is previewed from. Everything else in it
+    is the same file `page_response` serves."""
+    target = STATIC_DIR / name
+    if not target.is_file():
+        return page_response(ctx, name)
+    base = ctx.settings.public_base_url.rstrip("/")
+    esc = lambda text: html.escape(text, quote=True)  # noqa: E731
+    tags = "\n".join(
+        (
+            f"<title>{esc(title)}</title>",
+            f'<meta name="description" content="{esc(description)}">',
+            '<meta property="og:type" content="website">',
+            '<meta property="og:site_name" content="HaloTrade">',
+            f'<meta property="og:title" content="{esc(title)}">',
+            f'<meta property="og:description" content="{esc(description)}">',
+            f'<meta property="og:url" content="{esc(base + path)}">',
+            f'<meta property="og:image" content="{esc(base + SHARE_CARD_PATH)}">',
+            '<meta property="og:image:width" content="1200">',
+            '<meta property="og:image:height" content="630">',
+            '<meta property="og:image:alt" content="HaloTrade: a trading strategy you can change, replay and share.">',
+            '<meta name="twitter:card" content="summary_large_image">',
+        )
+    )
+    page = re.sub(r"<title>.*?</title>", lambda _match: tags, target.read_text(encoding="utf-8"), count=1, flags=re.DOTALL)
+    return HTMLResponse(page, headers=_security_headers(ctx))
+
+
+@router.get("/share/card.png", include_in_schema=False)
+async def share_card() -> Response:
+    return FileResponse(SHARE_CARD, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
 @router.get("/strategies", include_in_schema=False)
 async def list_page(request: Request) -> Response:
-    return page_response(_ctx(request), "strategy.html")
+    return _shared_page(
+        _ctx(request), "strategy.html", "HaloTrade strategies",
+        "Trading strategies people made, changed and shared. Pick one, change a rule, and replay it against the original on the same prices.",
+        "/strategies",
+    )
+
+
+@router.get("/strategies/continue/{source}/{draft}", include_in_schema=False)
+@router.get("/strategies/continue/{source}/{draft}/test", include_in_schema=False)
+@router.get("/strategies/continue/{source}/{draft}/test/{wallet}", include_in_schema=False)
+async def continue_draft(request: Request, source: str, draft: str) -> Response:
+    """A plain path survives the wallet's app link. Restore the editor on its original page."""
+    if (source != "new" and not _ID_RE.fullmatch(source)) or not re.fullmatch(r"[A-Za-z0-9_-]{1,1600}", draft):
+        return Response(status_code=404)
+    page = "/strategies" if source == "new" else f"/strategies/{source}"
+    wallet = request.path_params.get("wallet")
+    if wallet and wallet not in {"metamask", "trust", "bitget"}:  # the wallets whose own browser a link can open
+        return Response(status_code=404)
+    intent = ""
+    if wallet:
+        intent = f"?intent=test&wallet={wallet}"
+    elif request.url.path.endswith("/test"):
+        intent = "?intent=test"
+    return RedirectResponse(f"{page}{intent}#draft={draft}", headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @router.get("/strategies/{sid}", include_in_schema=False)
 async def strategy_page(request: Request, sid: str) -> Response:
-    """The page itself, whatever the id: it asks for the strategy and says so when there is none."""
-    return page_response(_ctx(request), "strategy.html")
+    """The page itself, whatever the id: it asks for the strategy and says so when there is none. A
+    strategy that is up gets its own title and link preview."""
+    ctx = _ctx(request)
+    row = None
+    if _ID_RE.fullmatch(sid):
+        row = ctx.db.execute("SELECT * FROM shared_strategies WHERE id=? AND hidden_ms IS NULL", (sid,)).fetchone()
+    if row is None:
+        return page_response(ctx, "strategy.html")
+    title, description = share_text(ctx, row)
+    return _shared_page(ctx, "strategy.html", title, description, path_of(row["id"]))

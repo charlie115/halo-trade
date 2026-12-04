@@ -208,3 +208,105 @@ def test_cid_is_deterministic_from_user_window_leg():
     assert make_cid(1, 100, "entry") != make_cid(1, 101, "entry")
     assert make_cid(1, 100, "entry") != make_cid(1, 100, "stop")
     assert len(make_cid(1, 100, "entry")) <= 36
+
+
+# ---------------------------------------------------------------- who signs next
+import asyncio  # noqa: E402
+
+from halo_trade import txmachine  # noqa: E402
+from halo_trade.txmachine import PrioritySlot  # noqa: E402
+
+
+async def test_the_slot_goes_to_the_most_urgent_waiter_then_in_arrival_order():
+    slot = PrioritySlot()
+    await slot.acquire()
+    order = []
+
+    async def waiter(name, priority):
+        await slot.acquire(priority)
+        order.append(name)
+        slot.release()
+
+    tasks = [asyncio.create_task(waiter(name, priority)) for name, priority in (("entry-a", 2), ("take", 1), ("stop-a", 0), ("entry-b", 2), ("stop-b", 0))]
+    await asyncio.sleep(0)
+    assert slot.waiting() == 5
+    slot.release()
+    await asyncio.gather(*tasks)
+    assert order == ["stop-a", "stop-b", "take", "entry-a", "entry-b"]
+    assert not slot.locked() and slot.waiting() == 0
+
+
+async def test_a_waiter_that_gives_up_leaves_no_trace_and_never_keeps_the_slot():
+    slot = PrioritySlot()
+    await slot.acquire()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(slot.acquire(0), timeout=0.01)
+    assert slot.waiting() == 0
+    slot.release()
+    assert not slot.locked()
+    # Handed over in the same moment it gave up: it passes the slot on rather than keep it.
+    await slot.acquire()
+    late = asyncio.create_task(slot.acquire(0))
+    after = asyncio.create_task(slot.acquire(1))
+    await asyncio.sleep(0)
+    slot.release()  # `late` now holds it, but is cancelled before it runs
+    late.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await late
+    await asyncio.wait_for(after, timeout=1)
+    assert slot.locked()
+    slot.release()
+    assert not slot.locked()
+
+
+async def test_a_stop_waiting_behind_a_busy_signer_goes_before_a_new_entry(env):
+    a, _ = env.add_user()
+    b, _ = env.add_user()
+    signed = []
+    real = env.chain.build_and_sign
+
+    async def noting(granter, subaccount_id, orders, cancels, memo):
+        signed.append(orders[0].cid)
+        return await real(granter, subaccount_id, orders, cancels, memo)
+
+    env.chain.build_and_sign = noting
+    await env.svc.tx._slot.acquire()  # another flow holds the signer
+    entry = asyncio.create_task(send(env, a, purpose="entry", budget=5, orders=[OrderRequest(OrderKind.MARKET, Side.LONG, D("0.001"), D("70000"), "entry-a", False, margin=D("30"))]))
+    await asyncio.sleep(0.01)
+    stop = asyncio.create_task(send(env, b, purpose="stop", budget=5, orders=[OrderRequest(OrderKind.MARKET, Side.SHORT, D("0.001"), D("60000"), "stop-b", True)]))
+    await asyncio.sleep(0.01)
+    env.svc.tx._slot.release()
+    await asyncio.gather(entry, stop)
+    assert signed == ["stop-b", "entry-a"]
+
+
+async def test_only_a_few_new_entries_wait_and_the_next_is_refused_unsigned(env, monkeypatch):
+    monkeypatch.setattr(txmachine, "MAX_WAITING_ENTRIES", 2)
+    users = [env.add_user()[0] for _ in range(3)]
+    await env.svc.tx._slot.acquire()
+    waiting = [asyncio.create_task(send(env, user, purpose="entry", budget=5)) for user in users[:2]]
+    await asyncio.sleep(0.01)
+    with pytest.raises(SignerBusy):
+        await send(env, users[2], purpose="entry", budget=5)
+    # A protective order is never turned away for that.
+    stop = asyncio.create_task(send(env, users[2], purpose="stop", budget=5))
+    await asyncio.sleep(0.01)
+    env.svc.tx._slot.release()
+    await asyncio.gather(*waiting, stop)
+    assert env.svc.tx._entries_waiting == 0
+    assert len(env.chain.signed_log) == 3
+
+
+
+async def test_a_free_signer_is_taken_even_with_the_budget_spent(env):
+    user, _ = env.add_user()
+    row = await env.svc.tx.send(
+        user_id=user.id, intent_id=None, purpose="entry", granter=user.inj_address, subaccount_id=user.subaccount_id,
+        orders=[ORDER], deadline=time.monotonic() - 1,  # already past
+    )
+    assert row.status == "ok" and len(env.chain.signed_log) == 1
+    # Waiting behind another flow is what the deadline bounds.
+    await env.svc.tx._slot.acquire()
+    with pytest.raises(SignerBusy):
+        await send(env, user, budget=0.01)
+    env.svc.tx._slot.release()

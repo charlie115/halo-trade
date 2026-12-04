@@ -1,0 +1,121 @@
+{
+ "derivative_market": {
+  "marketId": "0x0ee7ca44147bab6ec81ac293b5fe7915488e612af59964b2d663d6008d861dee",
+  "ticker": "BTC/USDC PERP",
+  "quoteDenom": "erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+  "quoteTokenMeta": {
+   "name": "USD Coin",
+   "address": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+   "symbol": "USDC",
+   "logo": "https://imagedelivery.net/lPzngbR8EltRfBOi_WYaXw/c09b0eff-fd4a-4756-e5c9-f6bf8ac0c900/public",
+   "decimals": 6,
+   "updatedAt": 1795523430811
+  }
+ },
+ "spot_market": {
+  "marketId": "0xa8c14f892f7f7d2516442220a05b652d5afee3f57a5495981dfad7c99ef78e84",
+  "ticker": "INJ/USDC",
+  "quoteDenom": "erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+  "quoteTokenMeta": {
+   "name": "USD Coin",
+   "address": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+   "symbol": "USDC",
+   "logo": "https://imagedelivery.net/lPzngbR8EltRfBOi_WYaXw/c09b0eff-fd4a-4756-e5c9-f6bf8ac0c900/public",
+   "decimals": 6,
+   "updatedAt": 1795523430811
+  },
+  "baseTokenMeta": {
+   "name": "Injective",
+   "address": "inj",
+   "symbol": "INJ",
+   "logo": "https://imagedelivery.net/lPzngbR8EltRfBOi_WYaXw/7123d071-0def-459a-16b9-d85e8ea04700/public",
+   "decimals": 18,
+   "updatedAt": 1795523430811
+  }
+ },
+ "derivative_fills": [
+  {
+   "orderHash": "0xf677012435d605d16153855f23bd6cc68d4efbb2f85f74fbcf37b2dcc8ed3161",
+   "subaccountId": "0xc721182d2ec79a927b0fb40b983150180702004e000000000000000000000001",
+   "marketId": "0x0ee7ca44147bab6ec81ac293b5fe7915488e612af59964b2d663d6008d861dee",
+   "tradeExecutionType": "market",
+   "isLiquidation": false,
+   "positionDelta": {
+    "tradeDirection": "buy",
+    "executionPrice": "51883525345.622119815669",
+    "executionQuantity": "0.01302",
+    "executionMargin": "135110000"
+   },
+   "payout": "0",
+   "fee": "675.5235",
+   "executedAt": 1796304256055,
+   "feeRecipient": "inj1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3t5qxqh",
+   "tradeId": "194422743_1",
+   "executionSide": "taker",
+   "cid": "01a23c13-bc8d-7446-b8eb-aec5d5e5976b",
+   "pnl": "0"
+  },
+  {
+   "orderHash": "0xd84556ad715b91502d04efa6ffc68565eafab3812daa7ea13c190cdcff022614",
+   "subaccountId": "0xc989d91cc9fdc0c1c2868bfe6dc2b9413b56515e000000000000000000000000",
+   "marketId": "0x0ee7ca44147bab6ec81ac293b5fe7915488e612af59964b2d663d6008d861dee",
+   "tradeExecutionType": "limitMatchRestingOrder",
+   "isLiquidation": false,
+   "positionDelta": {
+    "tradeDirection": "buy",
+    "executionPrice": "51942000000",
+    "executionQuantity": "0.00096",
+    "executionMargin": "4986432"
+   },
+   "payout": "4818373.257285098298",
+   "fee": "29.918592",
+   "executedAt": 1796304487626,
+   "feeRecipient": "inj1exyaj8xflhqvrs5x30lxms4egya4v527tzu2xq",
+   "tradeId": "194423123_1",
+   "executionSide": "maker",
+   "cid": "2b81a9d3-7b4d-42a4-829f-1b0469ef4166",
+   "pnl": "-150430.053064676022"
+  },
+  {
+   "orderHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "subaccountId": "0x5416e01692cae9ecb71caf7541d4e3aea0518870000000000000000000000000",
+   "marketId": "0x0ee7ca44147bab6ec81ac293b5fe7915488e612af59964b2d663d6008d861dee",
+   "tradeExecutionType": "synthetic",
+   "isLiquidation": false,
+   "positionDelta": {
+    "tradeDirection": "sell",
+    "executionPrice": "51942000000",
+    "executionQuantity": "0.08501",
+    "executionMargin": "1471863140"
+   },
+   "payout": "0",
+   "fee": "4412.842792440282",
+   "executedAt": 1796304138073,
+   "feeRecipient": "inj1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqe2hm49",
+   "tradeId": "194422547_1",
+   "executionSide": "maker",
+   "cid": "",
+   "pnl": "0"
+  }
+ ],
+ "spot_fills": [
+  {
+   "orderHash": "0x8622632e2c5f5003417488e34e1986254bbe4894de83d8e23fd1ae2c9802753a",
+   "subaccountId": "0xc989d91cc9fdc0c1c2868bfe6dc2b9413b56515e000000000000000000000000",
+   "marketId": "0xa8c14f892f7f7d2516442220a05b652d5afee3f57a5495981dfad7c99ef78e84",
+   "tradeExecutionType": "limitFill",
+   "tradeDirection": "buy",
+   "price": {
+    "price": "0.000000000006176",
+    "quantity": "5811000000000000000",
+    "timestamp": 1796305509927
+   },
+   "fee": "21.5332416",
+   "executedAt": 1796305509927,
+   "feeRecipient": "inj1exyaj8xflhqvrs5x30lxms4egya4v527tzu2xq",
+   "tradeId": "194424813_2",
+   "executionSide": "maker",
+   "cid": "db07acd5-59bb-4bf1-91a0-d06f1cee941c"
+  }
+ ]
+}

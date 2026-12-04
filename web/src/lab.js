@@ -1,6 +1,7 @@
 // The backtest lab at /lab: operators sign in with a wallet on the lab's list, then move between
 // studies, a new study, a study's views, one run's replay and a comparison of two runs.
 
+import { chooseWallet } from "./wallet-picker.js";
 import { bindThemeToggle } from "./theme-toggle.js";
 import { connectWallet, personalSign, shortAddress } from "./wallet.js";
 import { current, errorText, lab, remember, whenSignedOut } from "./lab/api.js";
@@ -124,7 +125,7 @@ function showWho(address) {
 }
 
 const SIGN_IN_ERRORS = {
-  NO_WALLET: "No wallet was found in this browser. Install MetaMask, then reload this page.",
+  NO_WALLET: "Open your wallet and try again.",
   NO_ACCOUNT: "The wallet has no account to sign with.",
   CONNECT_REJECTED: "The wallet did not connect. Nothing changed.",
   SIGN_REJECTED: "The signature was declined. Nothing changed.",
@@ -140,6 +141,7 @@ function showLogin(message) {
   const status = h("p", { class: "lab-error", role: "alert", hidden: !message, text: message || "" });
   const button = h("button", { type: "button", class: "primary", text: "Connect a wallet and sign in" });
   button.addEventListener("click", async () => {
+    if (!await chooseWallet()) return;
     button.disabled = true;
     status.hidden = true;
     try {

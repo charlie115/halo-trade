@@ -1,0 +1,120 @@
+{
+ "msgs": [
+  {
+   "evm_tx": {
+    "chain_id": "42161",
+    "to": "0x400BB58033a7763A834199190B68F66A2661aE73",
+    "value": "0",
+    "data": "d1cc447d0000000000000000000000000000000000000000000000000000000001312bb4000000000000000000000000000000000000000000000000000000000000001d0000000000000000000000001111111111111111111111111111111111111111000000000000000000000000af88d065e77c8cc2239327c5edb3a432268e5831000000000000000000000000000000000000000000000000000000000000014c000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007d0000000000000000000000000965540fd2232b7798a795bff93833b2a5feed2e500000000000000000000000000000000000000000000000000000000000001200000000000000000000000000000000000000000000000000000000000000000",
+    "required_erc20_approvals": [
+     {
+      "token_contract": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+      "spender": "0x400BB58033a7763A834199190B68F66A2661aE73",
+      "amount": "20000000"
+     }
+    ],
+    "signer_address": "0x1111111111111111111111111111111111111111"
+   }
+  }
+ ],
+ "route": {
+  "source_asset_denom": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+  "source_asset_chain_id": "42161",
+  "dest_asset_denom": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+  "dest_asset_chain_id": "1776",
+  "amount_in": "20000000",
+  "amount_out": "19999668",
+  "operations": [
+   {
+    "cctp_transfer_v2": {
+     "from_chain_id": "42161",
+     "to_chain_id": "1776",
+     "burn_token": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+     "denom_in": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+     "denom_out": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+     "bridge_id": "CCTP_V2",
+     "smart_relay": true,
+     "smart_relay_fee_quote": {
+      "fee_amount": "332",
+      "relayer_address": "0x965540fd2232b7798A795BFF93833B2a5fEed2E5",
+      "expiration": "2026-12-03T08:01:43Z",
+      "fee_denom": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+      "fee_payment_address": "0x400BB58033a7763A834199190B68F66A2661aE73"
+     },
+     "cctp_mint_domain": 29,
+     "finality_threshold": 2000,
+     "max_fee": "0"
+    },
+    "tx_index": 0,
+    "amount_in": "20000000",
+    "amount_out": "19999668"
+   }
+  ],
+  "chain_ids": [
+   "42161",
+   "1776"
+  ],
+  "does_swap": false,
+  "estimated_amount_out": "19999668",
+  "swap_venues": [],
+  "txs_required": 1,
+  "usd_amount_in": "19.98318",
+  "usd_amount_out": "19.98284828",
+  "estimated_fees": [
+   {
+    "fee_type": "SMART_RELAY",
+    "bridge_id": "CCTP_V2",
+    "amount": "332",
+    "usd_amount": "0.000331720788",
+    "origin_asset": {
+     "denom": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+     "chain_id": "42161",
+     "origin_denom": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+     "origin_chain_id": "42161",
+     "trace": "",
+     "is_cw20": false,
+     "is_evm": false,
+     "is_svm": false,
+     "symbol": "USDC",
+     "name": "Arbitrum USDC",
+     "logo_uri": "https://raw.githubusercontent.com/axelarnetwork/axelar-configs/main/images/tokens/usdc.svg",
+     "decimals": 6,
+     "token_contract": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+     "description": "",
+     "coingecko_id": "usd-coin",
+     "recommended_symbol": "USDC"
+    },
+    "chain_id": "42161",
+    "tx_index": 0,
+    "fee_behavior": "FEE_BEHAVIOR_DEDUCTED"
+   }
+  ],
+  "required_chain_addresses": [
+   "42161",
+   "1776"
+  ],
+  "estimated_route_duration_seconds": 1080
+ },
+ "txs": [
+  {
+   "evm_tx": {
+    "chain_id": "42161",
+    "to": "0x400BB58033a7763A834199190B68F66A2661aE73",
+    "value": "0",
+    "data": "d1cc447d0000000000000000000000000000000000000000000000000000000001312bb4000000000000000000000000000000000000000000000000000000000000001d0000000000000000000000001111111111111111111111111111111111111111000000000000000000000000af88d065e77c8cc2239327c5edb3a432268e5831000000000000000000000000000000000000000000000000000000000000014c000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007d0000000000000000000000000965540fd2232b7798a795bff93833b2a5feed2e500000000000000000000000000000000000000000000000000000000000001200000000000000000000000000000000000000000000000000000000000000000",
+    "required_erc20_approvals": [
+     {
+      "token_contract": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+      "spender": "0x400BB58033a7763A834199190B68F66A2661aE73",
+      "amount": "20000000"
+     }
+    ],
+    "signer_address": "0x1111111111111111111111111111111111111111"
+   },
+   "operations_indices": [
+    0
+   ]
+  }
+ ],
+ "min_amount_out": "19999668"
+}

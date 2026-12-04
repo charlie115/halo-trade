@@ -1,8 +1,27 @@
 // The working behind "Make your version" (fork.js), with no DOM, so it is tested on its own.
-import { fieldsFor, sanitize } from "./tune.js";
+import { applyChoice, fieldsFor, sanitize } from "./tune.js";
 
-// The rows shown first; the rest wait under "More rules".
-export const MAIN_FIELDS = ["direction", "stop_atr", "take_profit_atr"];
+// A cross-browser draft carries only the choices on the rule menus. The source is in the path.
+export function encodeDraft(preset, spec, tuning) {
+  const choices = Object.fromEntries(ruleFields(spec, tuning).map(({ id, value }) => [id, value]));
+  return btoa(JSON.stringify([preset, choices])).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+export function readDraft(token, presets) {
+  if (!/^[A-Za-z0-9_-]{1,1600}$/.test(token || "")) return null;
+  try {
+    const [preset, choices] = JSON.parse(atob(token.replaceAll("-", "+").replaceAll("_", "/")));
+    const spec = presets.find((item) => item.id === preset)?.tuning;
+    if (!spec || !choices || typeof choices !== "object") return null;
+    let tuning = sanitize(spec, null);
+    for (const { id } of ruleFields(spec, tuning)) {
+      if (typeof choices[id] === "string") tuning = applyChoice(spec, tuning, id, choices[id]);
+    }
+    return { preset, tuning };
+  } catch {
+    return null;
+  }
+}
 
 /** The editor's rows that make a strategy: every rule, and how often it checks; never a limit. */
 export function ruleFields(spec, tuning) {
@@ -47,6 +66,7 @@ export const STUDIO_ERRORS = {
   STUDIO_BUSY: "The AI has had all its messages for today. The menus below still work.",
   STUDIO_UNAVAILABLE: "The AI is not available right now. The menus below still work.",
   SESSION_REQUIRED: "Your sign-in has ended. Send it again to sign in.",
+  STUDIO_SIGN_IN: "That was the last message without a wallet today. Send it again to connect your wallet and keep going.",
   RATE_LIMITED: "Too many messages in a minute. Wait a moment.",
   NETWORK: "The server could not be reached.",
 };

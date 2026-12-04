@@ -241,6 +241,8 @@ and recreate the server. The first tick then sends whatever was stored and never
 | `close_failed` (critical) | A user's close used its 3 attempts in the minute without landing. The stop stays on chain | Check the book depth and `txs.raw_log`. The next `/v1/close` after the minute retries |
 | `take_failed` (warning) | The take-profit order was not placed. The position still has its stop | Nothing urgent. The position runs on its stop and the agent can close it |
 | `archive_disk_low` (warning) | The market archive's disk has less free space than `HALO_ARCHIVE_MIN_FREE_MB`. Recording is paused; trading is not affected | Free space or move the archive volume. Recording resumes on its own with 25% room over the floor. The gap shows in the heartbeat rows |
+| `chain_stream_down` (warning) | The chain stream (9m) has not delivered a block for 10 minutes while there are wallets to watch. Nothing is missed: every account read is a fresh one again, as before the stream | Check `DC logs --tail 50 server` for `chain stream`, and the stream endpoint (`HALO_CHAIN_STREAM_GRPC`, or the network's public one). Reads are higher meanwhile and can meet `HALO_CHAIN_RPS`. `HALO_CHAIN_STREAM=0` turns it off |
+| `inflow_check` (warning) | A transfer of USDC from another chain (9n) took too long, the route reported an error, or the route says it arrived and Injective does not show the full amount at the wallet. We never held the money: it is with the wallet or the route | Follow 9n "A transfer that needs a look". The row is still looked up for 48 hours and counts by itself if it lands |
 | `app_backup_stale` (warning) | The newest copy of the app database is over 3 hours old, or none exists 3 hours after the server started. Trading is not affected | `DC logs --tail 20 app-backup`. If it is not running, `DC up -d --no-build --no-deps app-backup`. Check the host's free disk space (9l) |
 
 ## 9. Market desk
@@ -735,8 +737,8 @@ The question never reaches the assistant or any model. A question about news ris
 `POST /onboard/voice/hear` (session required, 20 a minute per session, `HALO_VOICE_DAILY_HEARS` a day for
 everyone) and are then sent as an ordinary chat message.
 
-**The example account (`/demo`)** has the character too, and still asks our server nothing (no
-`/onboard` call): it reads files only, all under `/img/` (the list `/img/characters.json`, the art and
+**The example account (`/demo`)** has the character too, and still makes no `/onboard` call: it
+reads files under `/img/` (and asks `/demo/voice/config` whether it may speak, below) (the list `/img/characters.json`, the art and
 the recordings). Its chat button opens the panel on a short **recorded tour** of what the example shows:
 a hello, the side of the open position, how the last trade ended (target, stop-loss or closed by the
 agent) and where to ask. The voice is on by default there. The tour stops when the visitor asks
@@ -746,6 +748,17 @@ the tour waits. Its scripted answers move the face without sound. The tour's wor
 `art/tour/<lang>.json` and one MP3 per line (about 2,700 characters for all three characters and both
 languages; a second run with nothing changed costs nothing). Change a line, then record again:
 the voice tests fail while a recording no longer matches its text.
+
+**The example aloud (`HALO_DEMO_VOICE=on`, for demonstrations).** With it on, and the voice itself on,
+the example also hears and speaks, with no sign-in: "Talk" appears beside Send, a spoken question goes
+to `POST /demo/voice/hear` and is answered by the page as if typed, and each scripted answer is said
+through `POST /demo/voice/speak` in the character's voice, in the language it was written in (the
+tour's last line then says so, spoken live instead of its recording). `GET /demo/voice/config` tells
+the page whether it is on. Because anyone can call these, each address gets 6 questions and 12
+answers a minute, an answer is at most 600 characters, and the example has its own daily caps
+(`HALO_DEMO_VOICE_DAILY_HEARS`, 200; `HALO_DEMO_VOICE_DAILY_CHARS`, 10,000), apart from the owners'.
+A repeated answer comes from the 128-line memory and costs nothing. Off by default: turn it on for a
+demonstration and off after, then recreate the server.
 
 ```sh
 docker run --rm --user "$(id -u):$(id -g)" --env-file .env -v "$PWD:/w" -w /w -e PYTHONPATH=/w/src \
@@ -766,6 +779,8 @@ chat without a face. Confirm the right to use them before a public deployment.
 | `HALO_VOICE_DAILY_CHARS` | Characters sent to the voice service per UTC day, replies and lines together (table `voice_usage`). Past it, replies show as text |
 | `HALO_VOICE_DAILY_HEARS` | Spoken questions turned to text per UTC day, all owners together (default 400) |
 | `HALO_VOICE_PER_MIN` | Server lines per client per minute (default 12). Chat replies use the chat's own limits |
+| `HALO_DEMO_VOICE` | `on` lets the example account (`/demo`) hear and speak, with no sign-in (above). Off by default |
+| `HALO_DEMO_VOICE_DAILY_HEARS` / `HALO_DEMO_VOICE_DAILY_CHARS` | The example's own daily caps: 200 questions, 10,000 characters |
 | `HALO_CHARACTERS_DIR` | Where the packs are. Empty: the repository's `characters/` (in the image, `/app/characters`) |
 
 The voice service is `api.elevenlabs.io` (`/v1/text-to-speech/<voice>/with-timestamps` to speak,
@@ -812,8 +827,9 @@ the `halo-app-backup` volume. The market database has its own nightly dump (9d).
 - **Kept only if whole.** A copy must pass `PRAGMA integrity_check`, or it is deleted and the error
   logged. `last.json` names the newest copy, its size, and the row counts of `users`, `intents`,
   `trades` and `decision_receipts`.
-- **How long.** Every copy of the last 48 hours, then the newest of each UTC day for 14 days, then
-  the newest of each ISO week for 8 weeks. The newest copy is never removed.
+- **How long.** Every copy of the last 24 hours, then the newest of each UTC day for 14 days, then
+  the newest of each ISO week for 8 weeks. The newest copy is never removed. Copies are gzipped
+  (`halo-<time>.sqlite.gz`); plain `.sqlite` copies from before 12-02 are pruned and restored the same way.
 - **Alert.** The server reads `last.json` (mounted read-only) every 10 minutes and raises
   `app_backup_stale` (section 8) at most once a day when the newest copy is 3 hours old, or when
   none has appeared 3 hours after the server started.
@@ -823,7 +839,7 @@ the `halo-app-backup` volume. The market database has its own nightly dump (9d).
 ```bash
 DC up -d --no-build --no-deps app-backup              # with each deploy of the server image
 DC logs --tail 20 app-backup                          # "backup kept: halo-20261130T1517Z.sqlite ..."
-DC exec app-backup python -m halo_trade.backup once   # one copy now
+DC exec app-backup python -m halo_trade.backup once   # one copy now (halo-<time>.sqlite.gz)
 DC exec app-backup sh -c 'ls -l /app-backup; cat /app-backup/last.json'
 ```
 
@@ -832,7 +848,7 @@ the command cannot tell whether it is running.
 
 ```bash
 DC stop server app-backup
-DC run --rm --no-deps app-backup python -m halo_trade.backup restore halo-20261130T1517Z.sqlite
+DC run --rm --no-deps app-backup python -m halo_trade.backup restore halo-20261202T1517Z.sqlite.gz
 DC up -d --no-build --no-deps server app-backup
 ```
 
@@ -846,6 +862,319 @@ copy, and two things follow from it:
   public record still checks, but without them: its buys and sells from after the copy show under
   "Not the agent's trades". Those transactions stay on Injective with fingerprints the record no
   longer has. Say so to the wallet's owner. The next order locks the restored chain.
+
+## 9m. Sizing: 100 wallets at once
+
+Every wallet's agent runs inside the one server process: a wallet is a row and a time for its next
+decision, not a container. What limits how many can run at once, in the order it is reached:
+
+| Limit | 20 wallets (default) | 100 wallets |
+|---|---|---|
+| `HALO_MAX_USERS` | 20 | 100 |
+| `HALO_LLM_DAILY_CALLS` (decisions, all wallets) | 3000 | 10000 |
+| `HALO_RESEARCH_DAILY_CALLS` | 6000 | 15000 |
+| `HALO_REFLECT_DAILY_CALLS` | 480 | 1000 |
+| `HALO_CHAT_GLOBAL_DAILY_CALLS` | 600 | 3000 |
+| `HALO_DECISION_CONCURRENCY` | 10 | 20 |
+| `HALO_GRANTEE_MIN_INJ` | 0.05 | 2, and someone who tops the grantee up |
+
+The per-wallet daily pools stay as they are, so the model's cost is bounded per wallet whatever the
+totals: about 0.5 USD a month for a wallet in normal use, 2.5 at most (12-02 prices). Give the service
+its own OpenRouter key with its own monthly limit: a key shared with another service stops both when
+the balance runs out (402).
+
+**The one signer.** Every user's orders are signed by the one grantee key, one transaction at a time
+(hard rule 6), about 1.7 s each on testnet; an entry is three (entry, stop, take-profit). When several
+wait at once, a stop, a flatten or a user's close signs first, a take-profit or a cancel next, and a
+new entry last (`txmachine.PRIORITY`), so a burst of entries cannot keep another wallet's stop
+waiting. At most `MAX_WAITING_ENTRIES` (3) new entries wait at a time; one more is refused unsigned and
+recorded as `SIGNER_BUSY`. Past a few hundred wallets, split users across several grantee keys.
+
+**Chain reads.** A wallet is read three times a check (deposit, position, resting stop orders): every
+`HALO_WATCH_INTERVAL_S` (5 s) with something open, every minute otherwise, and a page polls its own
+every 20 s. The server also keeps one subscription to the chain's own stream (`chain/stream.py`), which
+names in every block each of our subaccounts that a deposit, trade, position, new order, cancelled
+resting order or failed stop trigger touched. A read that no block has touched since is used again,
+valued at the current mark, instead of being repeated: for at most `HALO_STREAM_REUSE_S` (60 s), and
+never on the money path (stops, closes, anything urgent), never within a minute of us signing for that
+wallet, and never across a gap in the stream. The chain does not stream a stop cancelled from outside
+this service, so that one change is seen within 60 s rather than 5. A wallet with nothing open takes
+its position from one read of the whole market (`chain.base.shared_positions`), and its grant is
+checked every 5 minutes instead of every minute. All of it is held to `HALO_CHAIN_RPS` (15, under the
+public nodes' 20).
+
+At 100 wallets, 30 of them holding a position, that is about 5 to 6 reads a second. If the stream is
+down, reads go back to fresh ones (12 to 25 a second; `chain_stream_down` says so after 10 minutes) and
+over 15 they queue: the 5-second check of an open position runs late (its stop is on chain either way)
+and pages refresh slowly. For that case, or for more wallets, point `HALO_CHAIN_GRPC`,
+`HALO_CHAIN_STREAM_GRPC` and the other `HALO_CHAIN_*` endpoints at a paid RPC or our own node and raise
+`HALO_CHAIN_RPS` to what it allows.
+
+**Database.** Every check writes a decision row and its receipt (receipts are never changed: they are
+the public record). A skipped check's numbers are dropped from its row after 30 days (its receipt
+keeps them). A wallet's equity is written when it moves, or every 15 minutes. About 1 GB a month for
+100 wallets. Copies (9l) are gzipped and the hourly ones kept 24 hours. They are still on this host:
+an off-host copy is the next step.
+
+## 9n. Bringing USDC from another chain (`HALO_BRIDGE`)
+
+Off by default. `HALO_BRIDGE=on` adds "Bring USDC from another chain" to the deposit step and a
+"Brought to Injective" group on `/stats`. The wallet signs on the source chain; this server holds no
+key for it and never the money. It only asks the route for the transfer, checks it, keeps the row
+and reads the arrival on Injective.
+
+| Network | From | Route | Cost to the user | Time |
+|---|---|---|---|---|
+| mainnet | Arbitrum, Base, Ethereum (USDC) | Circle CCTP through Skip Go | about 0.0003 USDC | about 18 minutes |
+| mainnet | BNB Chain (USDT, USDC) | deBridge | about 0.4%, plus a flat 0.005 BNB | seconds |
+| mainnet | Arbitrum, Base (USDC, when "the quick way" is ticked) | LI.FI (Polymer over Circle's fast transfer) | about 0.27% | about 10 seconds |
+| mainnet | Arbitrum (USDT), Arbitrum and Base (ETH) | LI.FI: swapped to USDC on the source chain, then the same | about 0.3 to 0.4% as quoted, up to 0.5% more if the swap slips | about 10 seconds |
+| testnet | Arbitrum, Base, Ethereum Sepolia (USDC) | Circle CCTP through Skip Go | about 0.0003 USDC | 20 to 60 seconds |
+
+It shows only where the market's quote asset is the network's Circle USDC (`erc20:0xa00c…235a` on
+mainnet, `erc20:0x0c38…4c5d` on testnet): on any other market every call answers `BRIDGE_OFF`.
+
+**Settings.**
+
+| Variable | Meaning |
+|---|---|
+| `HALO_BRIDGE` | `on` to offer it. Anything else: no route is asked and nothing is shown |
+| `HALO_BRIDGE_MIN_USD` / `HALO_BRIDGE_MAX_USD` | One transfer, 5 to 250 by default |
+| `HALO_BRIDGE_DEBRIDGE_MIN_USD` | deBridge's own minimum, 50: its flat fee is 14% of a 20 USD transfer and 3% of 100 |
+| `HALO_BRIDGE_WALLET_DAILY` | Transfers a wallet may send per UTC day, 6 |
+| `HALO_BRIDGE_DEBRIDGE_REFERRAL` | Our referral code at deBridge. Written into each order on chain: the proof that an order came through here |
+| `HALO_BRIDGE_SKIP_KEY` | Skip Go API key, optional. Secret |
+| `HALO_BRIDGE_LIFI_MIN_USD` | LI.FI's own minimum, 10: it keeps more than its usual share of a very small transfer |
+| `HALO_BRIDGE_LIFI_KEY` | LI.FI API key. Secret. Needed to run it: see below |
+| `HALO_BRIDGE_LIFI_INTEGRATOR` | The name each LI.FI transfer carries on chain, `halotrade`: the proof that it came through here |
+| `HALO_BRIDGE_RPC_<chain id>`, `HALO_BRIDGE_INJ_EVM_RPC` | Our own node instead of the public one. https, never sent to the page |
+
+**What we rely on, and what happens when it changes.** The contracts a wallet may be sent to are
+listed in the code (`bridge.CONTRACTS`). If Skip Go, deBridge or LI.FI moves to a new contract, every
+quote for that chain fails with `BRIDGE_UNAVAILABLE` and the log says "a bridge route was refused: …
+contract not on the list". That is the intended stop: look at the provider's own announcement, then
+add the address and release. Never add an address because a response contained it.
+
+**LI.FI (mainnet only; it serves no test network).** Three things to know.
+
+- *It needs a key to be run.* Without `HALO_BRIDGE_LIFI_KEY`, LI.FI answers one address about 75
+  quotes in two hours (its `ratelimit-*` response headers say how many are left), and that is every
+  visitor of this site together. Past it, quotes for these sources answer `BRIDGE_UNAVAILABLE` and
+  the other routes go on working. The key comes from LI.FI's partner portal.
+- *Its call is pinned.* A wallet is only ever sent the one call
+  `swapAndStartBridgeTokensViaPolymerCCTP` (`bridge.LIFI_SEND`) on LI.FI's diamond, and the server
+  reads the calldata's words before handing it over (SPEC, "LI.FI's transaction is read word by
+  word"). If LI.FI changes the call or its layout, quotes are refused with "lifi contract or call
+  not on the list" or "lifi shape …": read LI.FI's contract source for the new layout before
+  changing `_checked_lifi`, and record a new real answer under `tests/fixtures/bridge/`.
+- *ETH is valued by Chainlink.* `bridge.SOURCES` names the ETH / USD feed on each chain, taken from
+  Chainlink's own directory. A feed that is retired stops updating: within the hour ETH disappears
+  from the list on that chain ("price feed has no fresh price" in the log) and nothing else
+  changes. Replace the address from the directory and release.
+
+A LI.FI transfer that needs a look: open `source_tx` at `https://scan.li.fi/tx/<hash>`, which shows
+both sides. Its status `REFUNDED` is recorded here as `failed` / `CANCELLED`.
+
+**Reading the rows.**
+
+```
+DC exec server python - <<'PY'
+import sqlite3; db = sqlite3.connect("/data/halo.sqlite"); db.row_factory = sqlite3.Row
+for r in db.execute("SELECT id, state, detail, provider, source_chain, amount_in, amount_out, source_tx, dest_tx, sent_ms FROM inflows WHERE state!='quoted' ORDER BY created_ms DESC LIMIT 20"):
+    print(dict(r))
+PY
+```
+
+| State | Meaning |
+|---|---|
+| `quoted` | A quote was given and nothing reported for it. Dropped after about half an hour |
+| `sent` | The wallet reported its transaction; the source chain has not confirmed it yet |
+| `arriving` | Confirmed on the source chain as the transaction we handed out. Waiting for the route |
+| `arrived` | Read on Injective: `amount_out` USDC reached the wallet in `dest_tx`. Only these are counted |
+| `failed` | `TX_MISMATCH` (not the transaction we prepared), `SOURCE_REVERTED`, `SOURCE_NOT_FOUND`, or `CANCELLED` (deBridge or LI.FI returns the funds on the source chain) |
+| `check` | Needs a person: `TIMED_OUT`, `PROVIDER_ERROR` or `ARRIVAL_MISMATCH` |
+
+**A transfer that needs a look (`inflow_check`).** The alert's detail gives the row id, why, the route
+and the source chain. Open `source_tx` on that chain's explorer. Circle: the burn is final once it is
+in a block, and the mint can be redone by anyone with Circle's attestation, so a stuck one is finished
+by Skip Go's support or from Circle's own page; nothing is lost. deBridge: an order that is not filled
+is cancelled and paid back on the source chain; look the order up at deBridge by `provider_ref`.
+`ARRIVAL_MISMATCH` means the route named an Injective transaction in which the wallet did not receive
+the quoted minimum of USDC: open `dest_tx` and compare. Do not edit a row to `arrived` by hand: the
+sweep does it by itself when the chain shows it, for 48 hours.
+
+**What the numbers on `/stats` are.** "USDC brought in" is the sum of what arrived, each read from
+Injective. It is not what is still there: the same money can leave and come in again, and that is
+counted again. A reward based on these rows should use what stayed, per wallet and once.
+
+**From the agent's chat.** "Bring me some USDC", "swap my ETH in": the chat's `propose_bring`
+reads the wallet's balances on the source chains and puts a card in the chat with the source and
+the amount; the page then asks for the cost exactly as the block does, so the card counts against the
+same limits (a quote a session may ask for, LI.FI's keyless allowance). Nothing is quoted or kept
+until the card is shown, and nothing moves until the wallet signs. After the arrival the card's
+"Deposit" button signs a deposit as the step's button does. The example account has no such card.
+
+**Not there yet.** A new wallet arrives with USDC and no INJ, and the deposit and the grant need a
+little INJ for gas: the page does not provide it. And a wallet's session lasts half an hour, so on
+the slow route the page may ask to sign in again while a transfer is on its way; the transfer goes on
+and is shown again after signing in.
+
+## 9o. Wallet apps through Reown's AppKit (`HALO_REOWN_PROJECT_ID`)
+
+Off while the setting is empty. With a project id, the wallet chooser gets a last row, "Other
+wallets", below MetaMask, Trust Wallet and Bitget Wallet: AppKit lists the browser extensions that
+announce themselves (OKX's, Binance's, Rabby's and the rest), and wallet apps, by a QR code on a
+computer or a hand-over to the app on a phone. MetaMask, Trust Wallet, Bitget Wallet, OKX and
+Binance come first in its list. It is set up as HaloArena's site has it: the same package versions
+pinned, one copy of AppKit forced by `overrides` in `web/package.json` (two copies and its window
+never opens), the same features off, extensions included. Two differences: Coinbase's own SDK is
+off (its smart wallet cannot sign Injective's transactions), and its usage analytics are off. Off is not silent: AppKit posts two events to
+`pulse.walletconnect.org` whatever the switch says, that it started and that a wallet connected,
+which is how Reown counts a project's monthly users.
+
+**The project's own settings can override the page's.** AppKit reads the project's feature settings
+from Reown (`api.web3modal.org/appkit/v1/config`). Where the dashboard has a feature configured
+(email or social sign-in, swaps, on-ramp), that wins over the `features` switches in
+`web/src/reown.js`; where it is left unconfigured, the page's switch stands. HaloArena's project has
+none configured (read 2026-12-03), so the window shows wallets only. Look at the window after any
+change to the project in the dashboard.
+
+**The project.** The id comes from Reown's dashboard (dashboard.reown.com). It is public. The same
+project as HaloArena's can be used: add this site's address to that project's domains there, or the
+wallet may show the site as unverified. The plan's monthly-user limit then counts both sites together.
+
+**What the page's security policy opens, and only with a project set** (`onboarding.REOWN_*`):
+
+| Directive | Added | For |
+|---|---|---|
+| `connect-src` | `wss://relay.walletconnect.org`, `https://rpc.walletconnect.org`, `https://api.web3modal.org`, `https://pulse.walletconnect.org` | The relay the wallet and the page talk through, reads on the source chains, the wallet list, AppKit's own events |
+| `img-src` | `blob:` | Wallet icons, fetched and shown from memory |
+| `font-src` | `https://fonts.reown.com` | AppKit's typeface |
+| `frame-src` | `https://verify.walletconnect.org` | The frame that tells the wallet which site is asking |
+| `style-src-elem` | `'self'` and five hashes | AppKit's own `<style>` texts, and no other inline `<style>` |
+| `style-src-attr` | `'unsafe-inline'` | Style attributes its components compute. An attribute styles its own element only |
+
+Scripts stay `'self'`, and no directive has a wildcard.
+
+**When AppKit or its theme changes, the hashes change.** The five texts are fixed for the pinned
+version and for the theme in `web/src/reown.js` (one colour-token text per theme). After a version
+bump or a theme edit, the browser test "the chooser opens AppKit and the page's security policy
+refuses none of it" fails, in the theme whose text changed. To get the new values: run the page with
+a project id, open the window in each theme, and read the browser console: each refusal names the
+`sha256-…` it wanted. Put those in `onboarding.REOWN_STYLE_HASHES`. Until then the window opens
+unstyled (a plain list), which is the sign of it.
+
+**What a wallet app is asked for.** The same as an extension: the sign-in message, the typed data of
+each Injective transaction (signed for Ethereum's chain id, or Sepolia's on the test network), a
+switch of chain, and, when USDC is brought in (9n), transactions on the source chain. A wallet app
+that does not offer the test networks cannot be used on the test deployment.
+
+**Not checked with a real phone.** Under test are the chooser, AppKit opening under the policy in both
+themes, and, by hand against Reown's own servers, the wallet list (Bitget Wallet and MetaMask first)
+and the QR code appearing with nothing refused by the policy. Signing through a wallet app, coming
+back to the browser after approving, and the session after a reload need a real device.
+
+To repeat the check by hand, run the server the browser test uses with `HALO_REOWN_PROJECT_ID` set
+to a real project. Without it that server uses a made-up id, which Reown answers with 403: the
+window then opens with an empty wallet list and no QR code.
+
+## 9p. Trading Cup tracker (`python -m halo_trade.cup`)
+
+Every perpetual-futures trade the cup's registered wallets make on Injective's exchange (every
+subaccount, through any app: Helix, HaloTrade or another; spot only with `HALO_CUP_SPOT=on`, and
+counted only with `scores --with-spot`: decision of 2026-12-03, futures only for now), read from Injective's public indexer into
+the market database (schema `cup`, migration `0005_cup`), and the cup's numbers computed from that
+copy (`src/halo_trade/cup/`). It holds no key and places nothing. Service `cup` in `compose.db.yaml`
+runs a pass every 5 minutes as `halo_collector`.
+
+```bash
+docker compose $F --profile admin run --rm marketdb-admin migrate        # once, for 0005_cup
+C="docker compose $F --profile admin run --rm --entrypoint python marketdb-admin -m halo_trade.cup"
+$C window r1 2026-12-06T00:00Z 2026-12-11T00:00Z
+$C window r2 2026-12-14T00:00Z 2026-12-21T00:00Z
+docker compose $F --profile admin run --rm -v "$PWD/wallets.csv:/tmp/wallets.csv:ro" --entrypoint python marketdb-admin \
+  -m halo_trade.cup import /tmp/wallets.csv --source form    # address,label,account,registered_at (0x or inj1)
+$C add 0xabc... --label @handle --account 1234 --source haloarena
+docker compose $F up -d cup
+$C status
+$C scores --window r1 --csv - > r1.csv                      # or --window all; totals go to stderr; --json prints every row
+```
+
+The CSV has full addresses (both forms) and the HaloArena account: keep it off public places.
+
+**What is read, per wallet.** Fills by account address (`derivative/v2/trades`; `spot/v2/trades` too with `HALO_CUP_SPOT=on`):
+from the first window's start, in slices of up to 6 hours, each read stopping a minute short of now
+and starting 5 minutes before where the last one ended (rows already stored are ignored). Funding per
+subaccount (`derivative/v1/fundingPayments`). What the account holds in dollar coins, once an hour
+(`portfolio/v2/portfolio/<address>` and `derivative/v2/positions`): the wallet, every subaccount's
+deposit, and each open position's margin plus its result at the mark; other assets are not valued.
+Then, for up to 300 fills a pass, who traded the other way in the same block of the same market
+(`counterparties`, `self_trade`). That is for information only.
+
+**What the indexer does that the code works around** (mainnet, 2026-12-03): the funding call ignores
+`accountAddress` and answers with everyone's payments, so it is asked per subaccount and a stray row
+refuses the page; it ignores `startTime` (newest first, `endTime` honoured), so older rows are dropped
+and paging stops at the first older row; it refuses `limit` above 100 (the trades call takes 1,000).
+Its default client name (`Python-urllib`) gets 403.
+
+**The numbers** (`score.py`): a trade is one order (its fills share the order hash; a fill without
+one, a synthetic trade, is its own trade); volume is every fill's dollar value, maker and taker; CP is
+`--cp-per-trade` (10) per trade in time order across all wallets until `--cp-pool` (100,000) is
+used, for trades inside any window; result is Injective's own price-difference result on the
+perpetual fills, less fees, plus funding; return is the result over the first account reading in the
+window. Decision of 2026-12-03: nothing is left out for being a self-trade, a two-way position or a
+small order, so the options that would (`--min-trade-usd`, `--daily-cap`, `--since-registration`)
+are off by default. With spot counted, a spot fill quoted in something other than USDC or USDT counts as a trade but
+not in volume (`unpriced_fills`). `deactivate ADDRESS` stops the reads and leaves the wallet out of the
+scores; nothing is deleted. Setting a window again with an earlier start sends the reads back to it
+(`rewound`), so a window moved after collection began is still read whole.
+
+**Load.** A pass reads two fill calls, one value read an hour and one funding call per subaccount
+per wallet, plus up to 300 block reads, paced at about 20 calls a second (the public indexer allows
+50). A first pass over three of the busiest mainnet accounts (9,744 fills in a day) took under 4
+minutes; ordinary wallets take a second or two.
+
+**Checked against the indexer by hand** (2026-12-03, two mainnet wallets, one day): fills, orders and
+dollar volume equal to the cent.
+
+## 9q. The site pays the owner's own fees (`HALO_PAY_USER_GAS`)
+
+Off by default. With `HALO_PAY_USER_GAS=on`, the grantee pays the network fee of each owner's
+deposit, grant, revoke and withdrawal, so an owner who brings only USDC needs no INJ (SPEC, "The fee
+of the owner's own transactions"). A fee is about 0.0001 INJ: 100 owners each depositing, granting
+and revoking twice cost well under 0.1 INJ. They come out of the same balance as every order's gas,
+so `HALO_GRANTEE_MIN_INJ` should allow for both.
+
+| Variable | Meaning |
+|---|---|
+| `HALO_PAY_USER_GAS` | `on` to pay. Anything else: owners pay from their own INJ, as before |
+| `HALO_PAY_USER_GAS_DAILY` | Fees paid per wallet per UTC day, 12 |
+| `HALO_PAY_USER_GAS_GLOBAL_DAILY` | All wallets together, 2,000 |
+
+Reading what was paid: `SELECT kind, COUNT(*) FROM gas_paid GROUP BY kind`. A refusal is logged as
+"a fee was not paid: <code>" and the page goes on with the wallet's own INJ. Verified on testnet on
+2026-12-04: a wallet with no INJ deposited, granted and revoked with the server's signature.
+
+## 9r. Hourly rounds (`HALO_ROUNDS`)
+
+What it is: `docs/ROUNDS.md`. Turning it on adds one loop to the server (the `RoundRunner`, one tick a
+second) and the round card at the top of the page.
+
+- **On**: `HALO_ROUNDS=on`, `HALO_ROUNDS_FROM=<first hour, UTC>`, and `HALO_MAX_USERS` at least the
+  wallets expected (an active member holds a slot). Also raise `HALO_ROUNDS_MAX_MEMBERS` if needed.
+  Every new env var goes into the deployment's compose override, or the running server never sees it.
+- **Skip an hour**: add it to `HALO_ROUNDS_SKIP` and restart before that hour. A round already open
+  carries on.
+- **Off**: `HALO_ROUNDS=off` and restart, best between :58 and :00, once the hour's closes are done
+  (`round_picks` has none `entered` or `closing`). No new round opens and no pick is taken. Turned off
+  earlier, an open position keeps its stop on chain but nothing closes it at :50, and a round member's
+  page has no close button of its own: turn the rounds back on (an earlier round's `entered` picks
+  are closed at once), or use the kill switch and close by hand.
+- **Watch**: `SELECT id, mio_side, pick_mark, close_mark, winner FROM rounds ORDER BY id DESC LIMIT 5;`
+  and `SELECT status, code, COUNT(*) FROM round_picks WHERE round_id=<hour> GROUP BY 1,2;`. A pick
+  stuck in `closing` for minutes means the close is failing: the `close_failed` alert says the same.
+  `decisions` rows of kind `round` hold each entry's size, mark, stop and result.
+- **Kill switch**: refuses round entries like any entry; closes still go out.
 
 ## 10. Residual risks
 
@@ -875,3 +1204,57 @@ Stated plainly. These are not fixed by anything in this repository.
 - **Testing limits.** The test suites run on a mock chain. On-chain behaviour is only proven by
   `scripts/testnet_cases.py` and the gate above, on testnet, whose books and oracles differ from
   mainnet.
+
+## 11. Mainnet house deployment (invited wallets only)
+
+A second Compose project, `halo-trade-main`, runs the same code on Injective mainnet for a few house
+wallets that the team funds itself. It is not a public launch: `HALO_ALLOWED_WALLETS` lists the only
+wallets that may join, and the server refuses mainnet without it. Market: BTC/USDC PERP on
+`injective-1`. TEST keeps running on testnet, with the chat that acts and the example account.
+
+It shares nothing with TEST but the host's Traefik (`compose.mainnet.yaml`): its own checkout and
+`.env`, volumes (`halo-trade-main_*`), grantee key, image (`halo-trade-main-server`), router and
+Telegram bot. It runs no market database; TEST's collector already records the mainnet book.
+
+In order, each step by the person named:
+
+1. **Team:** choose the host name and add its A record, DNS only, pointing at this host (Traefik's
+   TLS challenge cannot pass a proxy). Create a second Telegram bot in BotFather for alerts and
+   owners (one bot can have one webhook, and TEST's points at TEST).
+2. **Operator:** make a checkout of the reviewed commit for the deployment, and its `.env` from
+   `.env.mainnet.example` (mode 600) without `HALO_ALLOW_MAINNET` yet. Build:
+   `M="-p halo-trade-main -f compose.yaml -f compose.mainnet.yaml"`, `docker compose $M build server`.
+   It may run on another host than TEST, one that stays up, since its stops are placed by this server.
+   Then the checkout there is a `git archive` of the commit, and the image is built on the TEST host
+   (`docker build` with the same build args) and loaded there (`docker save | ssh <host> docker load`),
+   so a build never takes the live host's CPU.
+3. **Operator, with the team's yes:** generate the mainnet grantee key in the new volume, as in
+   section 4 with `docker compose $M run --rm --no-deps -T server ...`. It prints the address. Put it
+   in `HALO_EXPECTED_GRANTEE_MAINNET`; check the market id on the Injective explorer.
+4. **Team:** send mainnet INJ to the grantee: it pays every order's gas and, with
+   `HALO_PAY_USER_GAS=on` (9q), each owner's deposit, grant and revoke. 5 INJ covers 100 owners for
+   weeks. Owners then need only USDC on Injective (the market's quote,
+   `erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a`), which they can bring in from another chain
+   in the deposit step (9n).
+5. **Team:** list the invited wallets (the Trading Cup whitelist's Bitget Wallet addresses) in
+   `HALO_ALLOWED_WALLETS` and set `HALO_ALLOW_MAINNET=yes-real-money`.
+6. **Operator, with the team's yes:** `docker compose $M build server` (the pins are build args), then
+   `docker compose $M up -d --no-build --no-deps server app-backup`. Check `https://<host>/v1/health`,
+   `/onboard/config` (`network` mainnet, `invite_only` true, the pinned grantee) and the logs.
+7. **Team, in Bitget Wallet:** a team wallet on the list signs in, deposits, allows trading and starts its agent.
+   The first one with the minimum deposit (gate item 7, section 6). Turn its public record on.
+8. **Operator:** watch the first decision, the first order and its stop on the explorer. Stop with
+   `scripts/ops.py pause` against the mainnet volume if anything is off; closes are never blocked.
+
+Limits for this stage: deposits 50 to 200 USDC a wallet, 400 at most in an account, up to 100 wallets.
+With 3% risk a trade, a 6% daily and a 30% overall loss limit, the planned worst case is about a
+third of what is deposited, more if a stop fills badly in a fast market.
+
+Known gaps, accepted for invited house wallets and to close before anyone else is invited:
+
+- The grantee key is a file on this host, not in a key service.
+- `traefik-public` is shared with the other services on its host. A public mainnet launch needs its own edge network
+  or host.
+- One host, no off-host copy of the database (section 10).
+- A wallet taken off `HALO_ALLOWED_WALLETS` can still sign in to stop, close and revoke, but cannot
+  start again. An agent already running keeps running until its owner or the operator stops it.

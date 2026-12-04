@@ -16,6 +16,36 @@ _LLM_USAGE = """CREATE TABLE IF NOT EXISTS llm_usage (
   PRIMARY KEY (day_id, user_id, lane)
 );"""
 
+_INFLOWS = """CREATE TABLE IF NOT EXISTS inflows (
+  id TEXT PRIMARY KEY,  -- random, the page's handle on it
+  eth_address TEXT NOT NULL,  -- the wallet on both chains, lowercase
+  provider TEXT NOT NULL CHECK (provider IN ('circle','debridge','lifi')),
+  source_chain INTEGER NOT NULL,
+  source_token TEXT NOT NULL,
+  amount_in TEXT NOT NULL,  -- base units of the source token
+  expected_out TEXT NOT NULL,  -- base units of USDC on Injective, as quoted
+  min_out TEXT NOT NULL,  -- the least that counts as this transfer arriving
+  send_to TEXT NOT NULL,
+  send_data_hash TEXT NOT NULL,  -- sha256 of the calldata, lowercase hex with 0x
+  send_value TEXT NOT NULL,  -- wei
+  provider_ref TEXT,  -- deBridge's order id
+  source_tx TEXT UNIQUE,
+  dest_tx TEXT UNIQUE,
+  amount_out TEXT,  -- what arrived, read from Injective
+  state TEXT NOT NULL CHECK (state IN ('quoted','sent','arriving','arrived','failed','check')),
+  detail TEXT,  -- a code: why it failed or needs a person
+  quote_expires_ms INTEGER NOT NULL,
+  created_ms INTEGER NOT NULL,
+  sent_ms INTEGER,
+  arrived_ms INTEGER,
+  checked_ms INTEGER,
+  updated_ms INTEGER NOT NULL
+);"""
+_INFLOW_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS inflows_wallet ON inflows(eth_address, created_ms DESC)",
+    "CREATE INDEX IF NOT EXISTS inflows_open ON inflows(state) WHERE state IN ('sent','arriving','check')",
+)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -37,10 +67,30 @@ CREATE TABLE IF NOT EXISTS onboard_challenges (
   PRIMARY KEY (inj_address, action)
 );
 -- A verified wallet session, sha256 only. Kept apart from challenges so /onboard/start cannot touch it.
+-- The fees this server paid for an owner's own transaction (gas.py): one row per signature, for the
+-- daily limits and the record of what it cost.
+CREATE TABLE IF NOT EXISTS gas_paid (
+  digest TEXT PRIMARY KEY,  -- the EIP-712 hash signed, 0x hex
+  inj_address TEXT NOT NULL,
+  kind TEXT NOT NULL,  -- deposit, withdraw, grant or revoke
+  created_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gas_paid_wallet ON gas_paid(inj_address, created_ms);
 CREATE TABLE IF NOT EXISTS onboard_sessions (
   inj_address TEXT PRIMARY KEY,
   session_hash TEXT NOT NULL,
   expires_ms INTEGER NOT NULL
+);
+-- Which wallet app each wallet signed in with, as the app says of itself (an extension, a wallet
+-- app's own browser, or the name a wallet app gave over WalletConnect). For the Trading Cup's "Bitget
+-- Wallet only" count: a record, not a proof, since any app can say anything.
+CREATE TABLE IF NOT EXISTS wallet_apps (
+  inj_address TEXT NOT NULL,
+  app TEXT NOT NULL,
+  first_ms INTEGER NOT NULL,
+  last_ms INTEGER NOT NULL,
+  sign_ins INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (inj_address, app)
 );
 -- The backtest lab's operators, signed in with a wallet on HALO_LAB_OPERATORS. Apart from
 -- onboard_sessions: a lab session can do nothing for a wallet's agent, and none of those can open the lab.
@@ -327,12 +377,56 @@ CREATE TABLE IF NOT EXISTS chat_events (
   created_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_events_user ON chat_events(user_id, id DESC);
+-- USDC brought to Injective from another chain through this site (bridge.py): one row per try, from
+-- the quote on. `send_*` is what the wallet was handed to sign, so a transaction reported for a row
+-- can be checked against it. A row counts as arrived only after its receipt on Injective was read.
+{inflows}
+{inflow_indexes}
 -- The agent's speech: characters sent to the voice service per UTC day (and, as 'hear:<day>', spoken questions), so the daily caps hold across restarts.
 CREATE TABLE IF NOT EXISTS voice_usage (
   day TEXT PRIMARY KEY,  -- YYYY-MM-DD, UTC
   chars INTEGER NOT NULL DEFAULT 0
 );
-""".replace("{llm_usage}", _LLM_USAGE)
+-- Hourly rounds (rounds.py, docs/ROUNDS.md). One row per hour that had a round; `id` is the hour
+-- (UTC ms / 3,600,000). Mio takes the side the last closed hour moved, Lobi the other. Marks are
+-- the market's mark price when picks closed and when closing began; the winner follows from them.
+CREATE TABLE IF NOT EXISTS rounds (
+  id INTEGER PRIMARY KEY,
+  opened_ms INTEGER NOT NULL,
+  mio_side TEXT NOT NULL CHECK (mio_side IN ('long','short')),
+  basis_pct TEXT NOT NULL,  -- the last closed hour's move, in percent, that set Mio's side
+  open_mark TEXT,
+  pick_mark TEXT,
+  close_mark TEXT,
+  winner TEXT CHECK (winner IN ('mio','lobi','draw'))
+);
+-- A wallet that signed to take part. Picks need its token (sha256 kept), good for a day.
+CREATE TABLE IF NOT EXISTS round_members (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id),
+  joined_ms INTEGER NOT NULL,
+  token_hash TEXT NOT NULL,
+  token_expires_ms INTEGER NOT NULL,
+  left_ms INTEGER
+);
+-- One pick per wallet per round, entered in the order picked. `status`: queued -> entering ->
+-- entered -> closing -> closed, or missed (not reached in time), refused (an entry check said no:
+-- `code`), not_filled (the entry did not fill or failed: `code`).
+CREATE TABLE IF NOT EXISTS round_picks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  round_id INTEGER NOT NULL REFERENCES rounds(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  side TEXT NOT NULL CHECK (side IN ('long','short')),
+  picked_ms INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  intent_id INTEGER REFERENCES intents(id),
+  code TEXT,
+  entered_ms INTEGER,
+  close_sent_ms INTEGER,
+  closed_ms INTEGER,
+  UNIQUE (round_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS round_picks_open ON round_picks(round_id, status);
+""".replace("{llm_usage}", _LLM_USAGE).replace("{inflows}", _INFLOWS).replace("{inflow_indexes}", ";\n".join(_INFLOW_INDEXES) + ";")
 
 # Columns added after a table first shipped, for databases created before them.
 _ADDED_COLUMNS = (
@@ -373,6 +467,27 @@ def _widen_llm_lanes(conn: sqlite3.Connection) -> None:
     conn.execute("COMMIT")
 
 
+def _widen_inflow_providers(conn: sqlite3.Connection) -> None:
+    """A table from before LI.FI's route refuses its name, so it is rebuilt with its rows. Its indexes
+    go with the old table and are made again."""
+    table = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='inflows'").fetchone()
+    if "'lifi'" in table["sql"]:
+        return
+    columns = ", ".join(row["name"] for row in conn.execute("PRAGMA table_info(inflows)"))
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("ALTER TABLE inflows RENAME TO inflows_before_lifi")
+        conn.execute(_INFLOWS)
+        conn.execute(f"INSERT INTO inflows ({columns}) SELECT {columns} FROM inflows_before_lifi")
+        conn.execute("DROP TABLE inflows_before_lifi")
+        for index in _INFLOW_INDEXES:
+            conn.execute(index)
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
 def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -383,6 +498,7 @@ def connect(path: str) -> sqlite3.Connection:
     conn.executescript(receipts.SCHEMA)
     receipts.migrate(conn)
     _widen_llm_lanes(conn)
+    _widen_inflow_providers(conn)
     for table, column, kind in _ADDED_COLUMNS:
         if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")

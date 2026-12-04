@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 import importlib.util
 import os
 import sys
@@ -22,6 +23,7 @@ from pyinjective.wallet import PrivateKey
 from halo_trade.chain import grants
 from halo_trade.chain.base import (
     Account,
+    urgent_requests,
     ChainUnavailable,
     MarketInfo,
     MarketSnapshot,
@@ -35,8 +37,11 @@ from halo_trade.chain.base import (
     TxStatus,
 )
 from halo_trade.chain.factory import make_chain
+from halo_trade.chain.mock import MockClock
+from halo_trade.chain.stream import STREAM_STALE_MS, AccountStream
 from halo_trade.chain.injective import (
     CANCEL_CONDITIONAL_MARKET_MASK,
+    SIGNED_SETTLE_MS,
     EXPIRY_MARGIN_BLOCKS,
     GAS_ANTE,
     GAS_LIMIT_ORDER,
@@ -202,6 +207,8 @@ class FakeClient:
         return {"market": raw_market()}
 
     def note_height(self, query):
+        self.queries = getattr(self, "queries", Counter())
+        self.queries[query] += 1
         if query in self.response_heights:
             record_response_height(self.response_heights[query])
 
@@ -219,6 +226,13 @@ class FakeClient:
     async def fetch_trader_derivative_conditional_orders(self, subaccount_id, market_id):
         self.note_height("conditional")
         return {"orders": self.conditional_orders}
+
+    async def fetch_chain_positions_in_market(self, market_id):
+        """Every position in the market: this fake's own subaccount, and `other_positions` beside it."""
+        self.note_height("positions")
+        self.market_position_reads = getattr(self, "market_position_reads", 0) + 1
+        mine = [{"subaccountId": SUBACCOUNT.upper(), "marketId": market_id, "position": self.position_state}] if self.position_state else []
+        return {"state": mine + list(getattr(self, "other_positions", []))}
 
     async def current_chain_gas_price(self):
         return 160_000_000
@@ -782,6 +796,134 @@ async def test_conditional_orders_are_parsed_and_limit_ones_skipped():
     assert orders[0].reduce_only is True
 
 
+# A read the chain stream vouches for ---------------------------------------------------------
+
+ACCOUNT_QUERIES = ("deposit", "position", "conditional")
+
+
+def streamed(height=1000):
+    """A backend whose reads carry their height, with a stream that watches its subaccount and has
+    seen every block from `height`."""
+    client = FakeClient()
+    client.response_heights = {query: height for query in ACCOUNT_QUERIES}
+    clock = MockClock(1_794_152_000_000)
+    backend = InjectiveChain(
+        network="testnet", grantee_private_key=GRANTEE_KEY, market_ticker="BTC/USDC PERP",
+        tx_timeout_blocks=TIMEOUT_BLOCKS, collar=Decimal("0.005"), client=client, clock_ms=clock,
+    )
+    backend._oracle_stub = FakeOracleStub()
+    stream = AccountStream(subscribe=None, clock_ms=clock)
+    stream._subscribed = frozenset({SUBACCOUNT.lower()})
+    stream.on_message({"blockHeight": str(height)})
+    backend._stream = stream
+    return backend, client, stream, clock
+
+
+def account_reads(client):
+    return sum(client.queries[query] for query in ACCOUNT_QUERIES)
+
+
+async def test_a_read_no_block_has_touched_is_used_again_at_the_current_mark():
+    backend, client, stream, clock = streamed()
+    client.position_state = {"isLong": True, "quantity": chain_value("2"), "entryPrice": chain_value("90"),
+                             "margin": chain_value("50"), "cumulativeFundingEntry": chain_value("10")}
+    first = await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 3 and first.height == 1000
+    for height in (1001, 1002, 1003):
+        stream.on_message({"blockHeight": str(height), "derivativeTrades": [{"subaccountId": OTHER_SUBACCOUNT}]})
+    clock.advance(2_000)  # past the shared market read
+    moved = raw_market() | {"markPrice": chain_value("110")}
+    client.fetch_chain_derivative_market = lambda market_id: _value({"market": moved})
+    backend._market_id = MARKET_ID
+    again = await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 3  # nothing read again
+    assert again.height == 1003  # verified through the stream's newest block
+    assert again.mark_price == Decimal("110") and again.position.unrealized_pnl == Decimal("40")
+    assert again.orders == first.orders and again.available == first.available
+
+
+async def _value(value):
+    return value
+
+
+OTHER_SUBACCOUNT = "0x" + "cd" * 20 + "0" * 23 + "1"
+
+
+async def test_any_block_that_names_the_subaccount_means_a_fresh_read():
+    backend, client, stream, _ = streamed()
+    await backend.account(GRANTER, SUBACCOUNT)
+    stream.on_message({"blockHeight": "1001", "subaccountDeposits": [{"subaccountId": SUBACCOUNT.upper().replace("0X", "0x")}]})
+    await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 6
+
+
+async def test_the_money_path_always_reads_its_own():
+    backend, client, stream, _ = streamed()
+    await backend.account(GRANTER, SUBACCOUNT)
+    stream.on_message({"blockHeight": "1001"})
+    with urgent_requests():
+        await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 6
+
+
+async def test_reuse_ends_after_its_window_and_on_a_quiet_or_broken_stream():
+    backend, client, stream, clock = streamed()
+    await backend.account(GRANTER, SUBACCOUNT)
+    clock.advance(backend._stream_reuse_ms)
+    stream.on_message({"blockHeight": "1001"})
+    await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 6  # too old to use again
+
+    backend, client, stream, clock = streamed()
+    await backend.account(GRANTER, SUBACCOUNT)
+    stream.on_message({"blockHeight": "1003"})  # 1001 and 1002 never arrived
+    await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 6
+
+    backend, client, stream, clock = streamed()
+    await backend.account(GRANTER, SUBACCOUNT)
+    clock.advance(STREAM_STALE_MS + 1)
+    await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 6
+
+
+async def test_a_read_without_heights_is_never_kept():
+    backend, client, stream, _ = streamed()
+    client.response_heights = {}
+    await backend.account(GRANTER, SUBACCOUNT)
+    await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 6
+
+
+async def test_after_we_sign_for_a_wallet_its_reads_are_fresh_for_a_minute():
+    """Our own cancel of a stop is not streamed: a read from before it must not be used after it."""
+    backend, client, stream, clock = streamed()
+    await backend.account(GRANTER, SUBACCOUNT)
+    await backend.build_and_sign(GRANTER, SUBACCOUNT, [market_order()])
+    await backend.account(GRANTER, SUBACCOUNT)
+    await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 9
+    clock.advance(SIGNED_SETTLE_MS)
+    stream.on_message({"blockHeight": "1001"})  # the stream, alive at the new time
+    await backend.account(GRANTER, SUBACCOUNT)  # a minute after signing: kept again
+    await backend.account(GRANTER, SUBACCOUNT)  # and used again
+    assert account_reads(client) == 12
+
+
+async def test_without_the_stream_every_read_is_fresh():
+    backend, client, _, _ = streamed()
+    backend._stream = None
+    await backend.account(GRANTER, SUBACCOUNT)
+    await backend.account(GRANTER, SUBACCOUNT)
+    assert account_reads(client) == 6
+
+
+async def test_the_subscription_never_asks_for_every_subaccount():
+    backend, _, _, _ = streamed()
+    with pytest.raises(ValueError):
+        await backend._stream_subscribe([], lambda message: None)
+
+
 # Grants --------------------------------------------------------------------------------------
 
 NOW_MS = 1_800_000_000_000
@@ -928,6 +1070,8 @@ def settings(**overrides):
         risk=SimpleNamespace(collar=Decimal("0.005")),
         chain_rps=15,
         indexer_rps=30,
+        chain_endpoints={},
+        stream_reuse_s=60,
     )
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -951,6 +1095,12 @@ async def test_factory_passes_allow_mainnet_through(tmp_path):
     assert isinstance(backend, InjectiveChain) and backend.is_mainnet
     with pytest.raises(MainnetRefused):
         await backend.build_and_sign(GRANTER, SUBACCOUNT, [market_order()])
+
+
+def test_factory_points_the_backend_at_the_endpoints_set(tmp_path):
+    backend = make_chain(settings(grantee_key_path=write_key(tmp_path), chain_endpoints={"grpc_endpoint": "rpc.example.test:443"}))
+    assert backend._network.grpc_endpoint == "rpc.example.test:443"
+    assert backend._stream_reuse_ms == 60_000
 
 
 def test_factory_rejects_unknown_backend():
@@ -1595,3 +1745,68 @@ async def test_check_says_what_sharing_would_do(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "share INJ: --share-inj would send 0.3300 INJ from trader to each of grantee, maker" in out
     assert out.rstrip().endswith("check only: nothing was sent") and client.broadcasts == []
+
+
+
+# ---------------------------------------------------------------- one read of the whole market
+from halo_trade.chain.base import shared_positions, urgent_requests  # noqa: E402
+
+POSITION = {"isLong": True, "quantity": chain_value("2"), "entryPrice": chain_value("90"), "margin": chain_value("50"), "cumulativeFundingEntry": chain_value("10")}
+
+
+async def test_an_account_read_is_its_own_unless_a_quiet_check_asks_for_the_shared_one():
+    client = FakeClient()
+    client.position_state = POSITION
+    backend = make(client)
+    own = await backend.account(GRANTER, SUBACCOUNT)
+    assert getattr(client, "market_position_reads", 0) == 0 and own.position.quantity == Decimal("2")
+    with shared_positions():
+        shared = await backend.account(GRANTER, SUBACCOUNT)
+        again = await backend.account(GRANTER, SUBACCOUNT)
+    assert client.market_position_reads == 1  # one read of the market served both
+    assert shared.position == own.position and again.position == own.position and shared.equity == own.equity
+
+
+async def test_the_money_path_never_takes_the_shared_read():
+    client = FakeClient()
+    client.position_state = POSITION
+    backend = make(client)
+    with shared_positions(), urgent_requests():
+        account = await backend.account(GRANTER, SUBACCOUNT)
+    assert getattr(client, "market_position_reads", 0) == 0 and account.position is not None
+
+
+async def test_a_subaccount_missing_from_the_market_read_has_no_position_and_its_height_counts():
+    client = FakeClient()
+    client.other_positions = [{"subaccountId": "0x" + "ab" * 32, "marketId": "m", "position": POSITION}]
+    client.response_heights = {"positions": 990, "deposit": 1000, "conditional": 1000}
+    with shared_positions():
+        account = await make(client).account(GRANTER, SUBACCOUNT)
+    assert account.position is None and account.height == 990  # as new as its oldest part
+
+
+def test_endpoints_replace_the_public_ones_one_by_one():
+    backend = InjectiveChain(
+        network="testnet", grantee_private_key=GRANTEE_KEY, market_ticker="BTC/USDC PERP", tx_timeout_blocks=TIMEOUT_BLOCKS,
+        collar=Decimal("0.005"), client=FakeClient(), endpoints={"grpc_endpoint": "rpc.example.test:443", "lcd_endpoint": "https://lcd.example.test"},
+    )
+    assert backend._network.grpc_endpoint == "rpc.example.test:443" and backend._network.lcd_endpoint == "https://lcd.example.test"
+    assert backend._network.grpc_exchange_endpoint.startswith("testnet.sentry.") and backend._network.chain_id == "injective-888"
+    with pytest.raises(ValueError):
+        InjectiveChain(network="testnet", grantee_private_key=GRANTEE_KEY, market_ticker="BTC/USDC PERP", tx_timeout_blocks=TIMEOUT_BLOCKS,
+                       collar=Decimal("0.005"), client=FakeClient(), endpoints={"fee_denom": "x"})
+    from halo_trade.config import Settings
+
+    assert Settings(chain_grpc="a:443", chain_lcd="https://b").chain_endpoints == {"grpc_endpoint": "a:443", "lcd_endpoint": "https://b"}
+    assert Settings().chain_endpoints == {}
+
+
+def test_endpoints_that_are_not_plain_addresses_stop_the_server():
+    from halo_trade.config import Settings
+    from halo_trade.startup import ConfigError, validate_settings
+
+    for bad in ({"chain_grpc": "https://rpc.example.test:443"}, {"chain_grpc": "rpc.example.test"}, {"chain_lcd": "http://lcd.example.test"},
+                {"chain_lcd": "https://user:pass@lcd.example.test"}, {"chain_lcd": "https://lcd.example.test/?key=1"}, {"chain_tm_websocket": "ws://tm.example.test"}):
+        with pytest.raises(ConfigError):
+            validate_settings(Settings(**bad))
+    validate_settings(Settings(chain_grpc="rpc.example.test:443", chain_lcd="https://lcd.example.test", chain_tm_websocket="wss://tm.example.test/websocket"))

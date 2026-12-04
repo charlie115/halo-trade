@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { forkChanges, ruleFields } from "../src/fork-model.js";
+import { encodeDraft, readDraft, forkChanges, ruleFields } from "../src/fork-model.js";
 import { applyChoice } from "../src/tune.js";
 
 // The menus the server sends for Trend (/onboard/config), cut to what the editor reads.
@@ -62,4 +62,13 @@ test("the page sends back the last turns of the conversation, each cut short", (
   assert.deepEqual(Object.keys(kept[0]), ["role", "content"]);
   assert.equal(kept[0].content.length, 1000);
   assert.equal(kept.at(-1).role, turns.at(-1).role);
+});
+test("a wallet handoff restores the menus without carrying the wallet's risk settings", () => {
+  const mine = applyChoice(spec, applyChoice(spec, spec.defaults, "direction", "long"), "risk.per_trade", "0.005");
+  const token = encodeDraft("trend", spec, mine);
+  assert.match(token, /^[A-Za-z0-9_-]+$/);
+  const restored = readDraft(token, [{ id: "trend", tuning: spec }]);
+  assert.deepEqual(restored.tuning, { ...mine, risk: spec.defaults.risk });
+  assert.equal(readDraft("invalid!", []), null);
+  assert.equal(readDraft(token, []), null);
 });

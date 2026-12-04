@@ -20,7 +20,7 @@ If you need a change there, make the smallest additive change and say so in your
 3. Every position has a reduce-only on-chain stop. If the stop cannot be placed, flatten immediately and verify the flatten.
 4. Any failure ends in no new risk. Never invent an action. `POST /v1/close` is never blocked by a limit.
 5. One entry intent per (user, 15-minute window). A ticket is single-use. Missed windows are never replayed.
-6. Sign once. Persist tx bytes, hash, sequence and timeout_height BEFORE broadcast. On a transport error re-broadcast the SAME bytes only. "Unknown" is resolved by `timeout_height`: included => final; latest height > timeout_height and not found => not executed. Only then may a new tx be built. Never use `MsgBatchUpdateOrders` for entry+stop. One in-flight tx per signing key.
+6. Sign once. Persist tx bytes, hash, sequence and timeout_height BEFORE broadcast. On a transport error re-broadcast the SAME bytes only. "Unknown" is resolved by `timeout_height`: included => final; latest height > timeout_height and not found => not executed. Only then may a new tx be built. Never use `MsgBatchUpdateOrders` for entry+stop. One in-flight tx per signing key. Every user shares that key: when several flows wait for it, a stop, a flatten or a close signs first, a take-profit or a cancel next, a new entry last, and at most three new entries wait (one more is refused unsigned as `SIGNER_BUSY`).
 7. `cid` is deterministic and is for matching only, never for dedupe: from the receipt of the decision
    that opened the trade and the leg (RUNBOOK 9i), or from (user, window, leg) for an order with no
    decision behind it.
@@ -104,7 +104,7 @@ Every chain call has a deadline and raises `ChainUnavailable` past it. Heights o
 
 ## Onboarding (web page plus `/onboard/*`)
 
-1. Connect MetaMask.
+1. Connect a wallet, as on HaloArena's site: MetaMask (marked as the one to use), Trust Wallet or Bitget Wallet, each as a browser extension or inside its app's own browser; or, where `HALO_REOWN_PROJECT_ID` is set, any other wallet through Reown's AppKit ("Other wallets": other extensions such as OKX's and Binance's, or a wallet app by QR code on a computer and a hand-over on a phone). Every way gives the page the same EIP-1193 provider, so every later step is the same. The wallet must sign with its own key (an EOA): a smart-contract wallet cannot sign Injective's transactions, so Coinbase's SDK is not offered. The Trading Cup counts addresses (`HALO_ALLOWED_WALLETS` on mainnet), whichever app holds the key.
 2. Prove address ownership: the page asks the wallet to `personal_sign` a server-issued EIP-4361 (Sign-In with Ethereum) message, so the wallet can check the domain itself. The statement says plainly that the signature can issue a trading token, for this site only.
 3. Deposit USDC into the dedicated subaccount (`MIN_DEPOSIT_USD`, default 50, to `MAX_DEPOSIT_USD`, default 200). At $20 some stops fall under the market's minimum size.
 4. Sign one trade-only AuthZ grant: two typed exchange authorizations, market and conditional orders plus cancel, limited to the subaccount and the single market, with no transfer permission (`docs/GRANTS.md`).
@@ -119,13 +119,46 @@ Limits and rules:
 - The client address used for limits is the socket peer unless `HALO_TRUSTED_PROXY` (comma-separated IPs/CIDRs, default none, never `*`) names the proxy in front of the service. `FORWARDED_ALLOW_IPS=*` is refused at startup too.
 - The server refuses to start with a `HALO_PUBLIC_BASE_URL` that is not `https` (unless localhost) or holds anything but scheme, host and port; on mainnet it also needs the `injective` backend, the grantee key and `HALO_ALLOW_MAINNET=yes-real-money`.
 - The page derives the Injective address and subaccount itself and refuses a mismatch from the server. The allowed authorizations, the market id and the expected grantee per network are compiled in at build time (`HALO_EXPECTED_*` build args); a mismatch is refused, as is mainnet with none compiled in. Grant expiry is capped at 30 days on the client.
+- **Which wallet.** Another wallet's provider that also says `isMetaMask` (Bitget's, Trust's, OKX's and others do) is never taken for MetaMask. Each sign-in records the wallet app as it names itself (`wallet_apps`: `metamask-extension`, `trust-app`, `bitget-extension` and the like, or the name a wallet gives AppKit): a record for counting, not a proof.
+- AppKit is loaded only when "WalletConnect" is chosen (or when the tab was connected that way), so the first load is unchanged. With a project set, the page's security policy names Reown's relay, node, wallet list, typeface and Verify frame, allows AppKit's five `<style>` texts by hash and inline style attributes, and is otherwise as before: scripts from this site only, no wildcard source. Without a project it names none of them. AppKit offers only what goes through WalletConnect here: the page reaches extensions itself, and analytics, email and social sign-in, swaps and on-ramp are off.
 - Users can pause or revoke. If the server revoke fails, the page still offers the on-chain "remove the grant" step. On chain, the grant can always be removed from any Injective wallet.
 
 Residual risks: a hostile page, which the build-time checks do not help against if the attacker serves it, and a phished wallet signature that the user approves despite the wallet's domain warning.
 
+## The fee of the owner's own transactions (`POST /onboard/gas`, off unless `HALO_PAY_USER_GAS=on`)
+
+The deposit, the grant, the revoke and a withdrawal are signed by the owner's wallet, and each needs a network fee in INJ, which a new owner often does not have. With this on, the site pays it through Injective's fee delegation: the page sends the typed data it is about to have the wallet sign, with the grantee named as the fee's `payer`; the server checks it and signs the same typed data as the payer; the transaction carries the payer and its signature in its web3 extension, and the chain takes the fee from the grantee. The page asks before the wallet's prompt, so a refusal costs no extra prompt: the wallet then pays from its own INJ, as before.
+
+- **What the server signs**: only the page's own four transactions, for the signed-in wallet: its deposit to or withdrawal from its own trading account in the market's quote token, its grant of exactly this site's trade-only access to this grantee for this market, or the revoke of it. The payer must be the grantee, the fee at most 0.001 INJ for at most 700,000 gas, the memo empty, the chain this network's. Each wallet has `HALO_PAY_USER_GAS_DAILY` (12) a UTC day, everyone together `HALO_PAY_USER_GAS_GLOBAL_DAILY` (2,000). Each signature is a row in `gas_paid`.
+- **Why it cannot be turned against us**: the chain rebuilds the typed data from the transaction and checks the payer's signature against it, so a signature fits only the transaction it was made for. The worst is paying the fee of one of those four transactions for the wallet that asked.
+- **Not a fee grant**: Injective's route for typed-data (MetaMask, Bitget Wallet) transactions takes fees without looking at cosmos fee grants. Both were tried on testnet on 2026-12-04; only the delegation worked.
+
+## Bringing USDC from another chain (`/bridge/*`, off unless `HALO_BRIDGE=on`)
+
+A wallet with USDC, USDT or ETH on another chain brings it to Injective inside the deposit step: it signs on the chain the funds are on, and the USDC arrives at the same address on Injective. The server holds no key and never the money. Routes: Circle's burn-and-mint (CCTP, through Skip Go) from Arbitrum, Base and Ethereum, free and slow; deBridge from BNB Chain (mainnet only, with its flat fee shown); LI.FI from Arbitrum and Base (mainnet only, about 0.3%): the same USDC in seconds when the reader ticks "the quick way", and USDT or ETH swapped into USDC on the way. On the test network: Circle's from Arbitrum, Base and Ethereum Sepolia.
+
+- All four calls need the wallet's session. `POST /bridge/sources`: what the wallet holds on each source chain, and its last transfers. `POST /bridge/quote`: a transfer to sign. `POST /bridge/sent`: the transaction's hash. `POST /bridge/status`: where it is.
+- **One step for the reader.** The block picks the source holding the most and an amount (what the wallet lacks for the smallest deposit, or else what the account still has room for), and asks for the cost by itself once the block is open, again when the source, the amount or the way changes (after 0.7 s of no typing). The reader's step is Send; the wallet then asks once or twice on the source chain.
+- **From the agent's chat.** Asked to bring or swap funds in, the agent calls `propose_bring`, which reads the wallet's balances on the source chains (no quote, nothing stored) and hands the page a card: the source, an amount if the owner named one, and whether the quick way was asked for. The card drives the same transfer as the block: the page asks for the cost, shows it, and the wallet signs on "Sign in your wallet". When the USDC has arrived the card offers to deposit what the account may take, signed like the Deposit button. A newer card replaces an older one; a transfer already on its way is shown, not replaced.
+- **Nothing reaches the wallet unchecked.** A provider's answer is handed over only if: it goes to a contract on our list (`bridge.CONTRACTS`), the calldata holds the wallet's own address, the destination is USDC on Injective, it is one plain transfer, the amount out is within what a route may keep (1% Circle, 3% deBridge, 1.5% LI.FI, flat fees apart and capped), and the approval is of exactly the amount to that contract. Anything else is `BRIDGE_UNAVAILABLE` and no row is written. The page asks no provider itself, so its content security policy is unchanged.
+- **LI.FI's transaction is read word by word.** It is one call to LI.FI's contract (`swapAndStartBridgeTokensViaPolymerCCTP`), and what it will do is taken from its calldata, not from LI.FI's description of it: the receiver is the wallet, the chain is Injective, what crosses is the source chain's USDC, nothing is called after arrival, no other kind of receiver is named, leftovers go back to the wallet, and what is taken from the wallet is the amount, once. The least that can arrive (what crosses at worst, less both fees in full) is computed from the same words and is what counts as arrival.
+- **A coin is valued by its chain's own price.** ETH is not a dollar, so the limits and the cost check need its worth: Chainlink's ETH / USD feed on the source chain, read from that chain's node. A feed that cannot be read, or whose price is over an hour old, leaves the coin out of the list and refuses a quote for it; LI.FI is not asked. The coin goes with the call itself (no approval), and the page keeps 0.0003 ETH back for the network fee.
+- **One row per transfer** (`inflows`): `quoted` → `sent` → `arriving` → `arrived`, or `failed`, or `check` (needs a person). A reported transaction is compared with what that row handed out (sender, contract, calldata hash) before it counts as sent, so a transfer not made here cannot be claimed.
+- **Arrived means read on Injective.** The provider names the Injective transaction; the row is `arrived` only when that transaction's own receipt, read from Injective's node, shows at least the quoted minimum of USDC transferred to the wallet. One Injective transaction can count for one row only.
+- Limits: `HALO_BRIDGE_MIN_USD` to `HALO_BRIDGE_MAX_USD` a transfer (deBridge from `HALO_BRIDGE_DEBRIDGE_MIN_USD`, LI.FI from `HALO_BRIDGE_LIFI_MIN_USD`), `HALO_BRIDGE_WALLET_DAILY` sent a day and three on the way at once per wallet, per-session rate limits. A quote lasts 3 minutes.
+- A background pass follows transfers nobody is watching, so a closed page changes nothing. A transfer past its time (3 h Circle, 1 h deBridge or LI.FI) becomes `check` with an `inflow_check` alert, and is still looked up for 48 h in case it lands.
+- Not done here: paying the user's gas on Injective, and telling a transfer in from the same money going round (the stats show what arrived, not what stayed).
+
+## Hourly rounds (`/rounds/*`, off unless `HALO_ROUNDS=on`)
+
+`docs/ROUNDS.md`. Each hour two characters take opposite sides, joined wallets pick by :10, the server
+enters each pick through the same entry, stop and close path as the agent (size and stop from the
+round's rules, `limits.ROUND_CHECKS`) and closes at :50. A wallet is in the rounds or runs its agent,
+never both; the signer takes a paused wallet's entry only for its own round while it is a member.
+
 ## Public stats (`GET /stats.json`, `GET /stats`)
 
-Aggregate only: funded wallets, total deposits, cumulative and 24 h volume, trades, positions open, stop coverage percent, last fills with explorer links (tx hash only). No token, no per-user PII. The linked transactions are public and show the wallet that traded.
+Aggregate only: funded wallets, total deposits, cumulative and 24 h volume, trades, positions open, stop coverage percent, last fills with explorer links (tx hash only). With USDC bringing on (or once used), `brought`: USDC that arrived through this site, transfers, wallets, how many of those wallets opened an account, by source chain, and the newest arrivals as a transaction link on each chain. No token, no per-user PII. The linked transactions are public and show the wallet that traded.
 
 ## Public record (`GET /record/<address>`, `about.json`, `receipts.json`)
 
@@ -155,7 +188,7 @@ against holding BTC, all on the same prices from 100 USDC: over its stretch sinc
 last 30 days while that is under an hour. "Make your version" shows direction, stop and target first
 (the rest under More rules), one line of 30-day result, and a wallet sign-in there (no deposit) to
 publish it with `parent` set. The tree hangs every strategy under its parent, or its preset when there
-is none or the parent was hidden; the newest 20 carry their result since they went up. A wallet's
+is none or the parent was hidden; the newest 20 carry their result since they were published ("No trades yet" when none). A wallet's
 dashboard names the published strategy its settings are (`/onboard/agent` `shared`).
 
 Making a strategy by talking (`POST /strategies/studio`, studio.py): on a strategy's page ("Make
@@ -166,6 +199,20 @@ says what it wants and a model picks it off the same menus. It has two tools onl
 numbers come from the replay. The page holds the conversation (8 turns) and the draft; the server
 keeps neither. Each wallet has `HALO_CHAT_DAILY_LIMIT` messages a day there (`studio_usage`), and all
 of them `HALO_STUDIO_DAILY_CALLS` model calls a day (llm lane `studio`, under the service user).
+Before a wallet is connected, the same conversation goes to `POST /strategies/studio/try`: 10 messages
+a day and 6 a minute per address (kept in `studio_usage` only as `guest:<hash>`), and all visitors
+together `HALO_STUDIO_GUEST_DAILY` (200; 0 asks every visitor to connect a wallet). Past those it
+answers `STUDIO_SIGN_IN`, and the page connects the wallet on the next message. Publishing always
+takes the wallet.
+
+A link to a strategy's page (`/strategies/<id>`) is served with its own title and the tags a pasted
+link is previewed from: "<name>, made from <parent or preset>", what it changed from there in the
+editor's words, its author's line, and one card image for every strategy (`/share/card.png`, drawn
+from `share/card.html`). A strategy taken down, or none, gets the plain page.
+
+The result card leads with the stretch since publishing. While that is under an hour, or while
+neither side has traded in it, it shows the last 30 days instead and says why (`recent_because`
+"new" or "quiet"), with each side's trade count and deepest fall beside its result.
 
 ## Words on screen
 

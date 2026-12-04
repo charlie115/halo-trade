@@ -764,6 +764,16 @@ class MockChain:
         sub = self._sub_or_new(granter, subaccount_id)
         return GrantStatus(ok=sub.granted, missing=sub.missing_grants)
 
+    # A fixed key stands in for the grantee's when it pays an owner's fee: tests recover its address.
+    FEE_PAYER_KEY = bytes.fromhex("11" * 32)
+
+    async def sign_fee_payer(self, digest: bytes) -> bytes:
+        from eth_account import Account
+
+        self._before("sign_fee_payer")
+        signed = Account.unsafe_sign_hash(digest, private_key=self.FEE_PAYER_KEY)
+        return signed.r.to_bytes(32, "big") + signed.s.to_bytes(32, "big") + bytes([signed.v - 27])
+
     async def grantee_balance_inj(self) -> Decimal:
         self._before("grantee_balance_inj")
         return self.grantee_inj

@@ -231,6 +231,10 @@ class ChainBackend(Protocol):
     async def account(self, granter: str, subaccount_id: str) -> Account: ...
     async def check_grant(self, granter: str, subaccount_id: str) -> GrantStatus: ...
     async def grantee_balance_inj(self) -> Decimal: ...
+    async def sign_fee_payer(self, digest: bytes) -> bytes:
+        """The grantee's signature of an EIP-712 digest, as the chain checks a fee payer's: 65 bytes
+        [R||S||V] with V 0 or 1. Used only for an owner's own transactions (gas.py)."""
+        ...
 
     async def build_and_sign(
         self,
@@ -283,6 +287,25 @@ def urgent_requests() -> Iterator[None]:
 
 def requests_are_urgent() -> bool:
     return _urgent_requests.get()
+
+
+_shared_positions: contextvars.ContextVar[bool] = contextvars.ContextVar("shared_positions", default=False)
+
+
+@contextmanager
+def shared_positions() -> Iterator[None]:
+    """Account reads inside this block may take the position from one read of the whole market, at
+    most `SNAPSHOT_TTL_MS` old, instead of a read of their own. Only for a wallet with nothing open:
+    the money path (stops, closes, anything urgent) always reads its own."""
+    token = _shared_positions.set(True)
+    try:
+        yield
+    finally:
+        _shared_positions.reset(token)
+
+
+def positions_may_be_shared() -> bool:
+    return _shared_positions.get() and not _urgent_requests.get()
 
 
 class OrderRefused(ChainUnavailable, ValueError):

@@ -141,21 +141,43 @@ export function resultView(result) {
   if (result.error || !result.this || !result.base) return { kind: "error" };
   const mine = Number(result.this.net_pct);
   const theirs = Number(result.base.net_pct);
-  const lead = result.window === "since" ? "Since it went up" : "Over the last 30 days";
+  const lead = result.window === "since" ? "Since it was published" : "Over the last 30 days";
   let say = `${lead}, its change made about no difference against ${result.base_name}.`;
   if (Number.isFinite(mine) && Number.isFinite(theirs) && Math.abs(mine - theirs) >= 0.05) {
     say = `${lead}, its change did ${mine > theirs ? "better" : "worse"} than ${result.base_name}.`;
   }
+  if (!result.this.trades && !result.base.trades) say = `${lead}, neither has traded, so the change has not shown yet.`;
   const hold = result.this.hold_btc_pct;
   return {
     kind: "ready",
     say,
     rows: [
-      { key: "this", name: "This one", pct: mine },
-      { key: "base", name: result.base_name, pct: theirs, path: result.base_path },
-      { key: "hold", name: "Holding BTC", pct: hold === null || hold === undefined ? null : Number(hold) },
+      { key: "this", name: "This one", pct: mine, detail: replayDetail(result.this) },
+      { key: "base", name: result.base_name, pct: theirs, path: result.base_path, detail: replayDetail(result.base) },
+      { key: "hold", name: "Holding BTC", pct: hold === null || hold === undefined ? null : Number(hold), detail: null },
     ],
   };
+}
+
+/** Under a replay's result: how many trades it took and its deepest fall from a high, so a small
+ *  difference is not mistaken for a strategy that never traded. */
+export function replayDetail(summary) {
+  const trades = Number(summary && summary.trades);
+  if (!Number.isFinite(trades)) return null;
+  if (trades === 0) return "No trades";
+  const drop = Number(summary.max_drawdown_pct);
+  const fell = Number.isFinite(drop) && drop > 0 ? `, fell at most ${Math.abs(drop).toFixed(1)}%` : "";
+  return `${trades} ${trades === 1 ? "trade" : "trades"}${fell}`;
+}
+
+/** The line under the result card: which prices were replayed, and why when it is not since publishing. */
+export function resultWhen(result, day) {
+  const stretch = `${day(result.from_ms)} to ${day(result.to_ms)}`;
+  let when;
+  if (result.window === "since") when = `${result.capped ? "Its last 90 days" : "Since it was published"}, ${stretch}`;
+  else if (result.recent_because === "quiet") when = `Neither has traded since it was published on ${day(result.since_from_ms)}, so the last 30 days: ${stretch}`;
+  else when = `It was published less than an hour ago, so the last 30 days: ${stretch}`;
+  return `${when}. Rules replayed on the same prices from 100 USDC each. Not real trades.`;
 }
 
 /** The three lines as SVG points on one scale: time across, value up, a little room at the edges. */

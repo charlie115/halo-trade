@@ -7,15 +7,17 @@
 // built from templates; nothing typed here is spoken.
 // The example account has the face too, with a recorded tour of what the example shows (its open
 // position, how its last trade ended), played when its chat button opens the panel. It reads files
-// only, all under /img: the character list, the art and the recorded tour. So it asks our server
-// nothing (no /onboard call) and the server never speaks for it. Its scripted answers move the face
-// without sound. Without character art (the open copy) the panel shows no face,
+// under /img: the character list, the art and the recorded tour, and makes no /onboard call. Its
+// scripted answers move the face without sound, unless the server offers the example a voice
+// (HALO_DEMO_VOICE, `/demo/voice/config`): then a visitor may ask aloud (`/demo/voice/hear`) and
+// hears each answer (`/demo/voice/speak`), with no sign-in. Without character art (the open copy) the panel shows no face,
 // and with the server's voice off an owner's agent writes instead; the chat works as before.
 import * as face from "@halo/face";
 import { browserLangs, startLang } from "./lang.js";
 import { createCompanionTouch, companionGroups } from "./companion-touch.js";
 import { createHighFive, highFiveGroups, shellClick } from "./high-five.js";
 
+const HANGUL = /[ㄱ-힝]/; // the example answers in the language the visitor wrote in
 const CHARACTER_KEY = "halo-agent-character";
 const VOICE_KEY = "halo-agent-voice";
 const ANNOUNCE_KEY = "halo-agent-announce";
@@ -47,6 +49,12 @@ const WORDS = {
   micBlocked: "The microphone is blocked. Allow it for this site in your browser, then try again.",
   notHeard: "I did not catch that. Try again, or type it.",
   demoNote: "In this example I say a short recorded tour. My answers here are written.",
+  demoTalkNote: "Ask me aloud with the microphone, or type. I answer aloud too.",
+  // The tour's last line where the example also speaks: the recorded one says its answers are written.
+  talkInvite: {
+    en: "Ask me anything below, with the microphone or by typing. I'll answer out loud.",
+    ko: "아래에서 마이크로 말하거나 적어서 뭐든 물어봐. 목소리로 답해 줄게.",
+  },
   ownerRole: "Your agent",
   demoRole: "Example account",
   speaking: "Speaking",
@@ -207,9 +215,10 @@ export function createAgentVoice(host) {
     return host.demo() || owner();
   }
 
-  /** The example speaks from its recordings, an owner's agent through the server. */
+  /** The example speaks from its recordings (and through the server when it offers the example a
+   *  voice), an owner's agent through the server. */
   function canSpeak() {
-    if (host.demo()) return Boolean(state.current?.tour?.includes(state.lang));
+    if (host.demo()) return serverVoice() || Boolean(state.current?.tour?.includes(state.lang));
     return serverVoice();
   }
 
@@ -256,13 +265,13 @@ export function createAgentVoice(host) {
     els.tour.hidden = !(shown && demo);
     for (const pick of els.character.children) checkRadio(pick, pick.dataset.id === state.current?.id);
     for (const pick of els.lang.children) checkRadio(pick, pick.dataset.lang === state.lang);
-    const canTalk = shown && !demo && serverVoice() && typeof MediaRecorder === "function";
+    const canTalk = shown && serverVoice() && typeof MediaRecorder === "function";
     els.mic.hidden = !canTalk;
     els.micText.textContent = state.listening ? WORDS.listening : WORDS.talk;
     els.mic.title = els.micText.textContent;
     els.mic.setAttribute("aria-pressed", String(state.listening));
     els.mic.disabled = !state.listening && host.busy();
-    if (shown && demo) note(speaks ? WORDS.demoNote : WORDS.noTour);
+    if (shown && demo) note(serverVoice() ? WORDS.demoTalkNote : speaks ? WORDS.demoNote : WORDS.noTour);
     else if (shown) note(serverVoice() ? "" : WORDS.serverOff);
     // The chat button and the overview's ask row: the character's picture and name, and a hello on the
     // button until the panel has been opened once. The button rings like the face while it speaks.
@@ -305,7 +314,7 @@ export function createAgentVoice(host) {
     state.avatar?.stop?.();
     state.avatar?.dispose?.(); // a Live2D face holds a WebGL context and listeners
     state.current = character;
-    store(CHARACTER_KEY, character.id);
+    if (preview) store(CHARACTER_KEY, character.id);
     // Its picture beside its messages and its colour on the header and the chat button, through the
     // stylesheet (set with CSSOM, which the page's style policy allows; both were checked by the server).
     const root = document.body.style;
@@ -396,9 +405,18 @@ export function createAgentVoice(host) {
     return stored(FACE_KEY) === "live2d";
   }
 
+  /** Whether this server lets the example hear and speak. Anything but a clear yes is a no. */
+  async function demoVoice() {
+    try {
+      return (await host.request("/demo/voice/config")).voice === true;
+    } catch {
+      return false;
+    }
+  }
+
   async function init() {
     try {
-      state.config = host.demo() ? { ...(await host.request("/img/characters.json")), voice: false } : await host.request("/onboard/voice/config");
+      state.config = host.demo() ? { ...(await host.request("/img/characters.json")), voice: await demoVoice() } : await host.request("/onboard/voice/config");
     } catch {
       state.config = { voice: false, characters: [] };
     }
@@ -422,7 +440,10 @@ export function createAgentVoice(host) {
         return pick;
       }),
     );
-    if (characters.length) await loadCharacter(stored(CHARACTER_KEY));
+    if (characters.length) {
+      const invited = host.demo() && new URLSearchParams(location.search).get("chat") === "claw";
+      await loadCharacter(invited ? "claw" : stored(CHARACTER_KEY));
+    }
     paint();
   }
 
@@ -491,12 +512,23 @@ export function createAgentVoice(host) {
     else if (reason === "VOICE_BUDGET") flash(WORDS.budget);
   }
 
-  /** A chat reply arrived: from `/onboard/voice/chat`, or the example's scripted answer (no sound).
-   *  `el` is its text in the chat. */
-  function spoke(body, el = null) {
+  /** A chat reply arrived: from `/onboard/voice/chat`, or the example's scripted answer, said through
+   *  `/demo/voice/speak` when the server offers the example a voice. `el` is its text in the chat. */
+  async function spoke(body, el = null) {
     if (!state.current || !viewer() || !body || body.notice) return;
     if (!host.demo()) reasonNote(body.voice_reason);
-    play({ text: body.reply, emotion: body.emotion, audio: body.audio, alignment: body.alignment }, { el });
+    let said = body;
+    if (host.demo() && voiceOn() && serverVoice() && body.reply) {
+      const character = state.current;
+      try {
+        said = { ...body, ...(await host.request("/demo/voice/speak", { character: character.id, lang: HANGUL.test(body.reply) ? "ko" : "en", text: String(body.reply) })) };
+      } catch {
+        said = body; // said without sound
+      }
+      if (character !== state.current) return;
+      reasonNote(said.voice_reason);
+    }
+    play({ text: body.reply, emotion: body.emotion, audio: said.audio, alignment: said.alignment }, { el });
   }
 
   // The example's tour: hello, the position it holds, how its last trade ended, where to ask. Each line
@@ -518,21 +550,33 @@ export function createAgentVoice(host) {
     const { side, last } = host.tourState();
     const keys = greetingOnly ? ["greet"] : ["greet", side === "long" || side === "short" ? side : null, TOUR_ENDS.includes(last) ? last : null, "invite"];
     for (const key of keys.filter(Boolean)) {
-      const line = lines[key];
+      let line = lines[key];
+      // With the server's voice for the example, its answers are spoken: the last line says so instead.
+      const live = key === "invite" && serverVoice() && Boolean(WORDS.talkInvite[lang]);
+      if (live) line = { ...line, text: WORDS.talkInvite[lang], audio: null, alignment: null };
       if (!line || typeof line.text !== "string") continue;
-      let bytes = null;
-      if (voiceOn() && typeof line.audio === "string") {
+      let audio = null;
+      let alignment = line.alignment;
+      if (voiceOn() && live) {
+        try {
+          const said = await host.request("/demo/voice/speak", { character: character.id, lang, text: line.text });
+          audio = said.audio || null;
+          alignment = said.alignment || null;
+        } catch {
+          audio = null; // said without sound
+        }
+      } else if (voiceOn() && typeof line.audio === "string") {
         try {
           const response = await fetch(`${character.art}tour/${encodeURIComponent(line.audio)}`);
-          bytes = response.ok ? await response.arrayBuffer() : null;
+          audio = response.ok ? { bytes: await response.arrayBuffer() } : null;
         } catch {
-          bytes = null; // said without sound
+          audio = null; // said without sound
         }
       }
       if (run !== state.tourRun) return;
       const el = await host.say(line.text);
       if (run !== state.tourRun) return;
-      await play({ text: line.text, emotion: line.emotion, audio: bytes ? { bytes } : null, alignment: line.alignment, greeting: key === "greet" }, { paced: true, el });
+      await play({ text: line.text, emotion: line.emotion, audio, alignment, greeting: key === "greet" }, { paced: true, el });
       if (run !== state.tourRun) return;
     }
   }
@@ -671,13 +715,17 @@ export function createAgentVoice(host) {
       state.recorder = null;
       paint();
       if (!spokeAt || !chunks.length) return flash(WORDS.notHeard);
+      const demo = host.demo();
       const session = host.session();
-      if (!session) return;
+      if (!demo && !session) return;
       els.micText.textContent = WORDS.hearing;
       els.statusText.textContent = WORDS.hearing;
       try {
         const blob = new Blob(chunks, { type: mime });
-        const heard = await host.request("/onboard/voice/hear", { eth_address: session.eth, session: session.session, mime, lang: state.lang, audio_base64: base64Of(await blob.arrayBuffer()) });
+        const audio = { mime, lang: state.lang, audio_base64: base64Of(await blob.arrayBuffer()) };
+        const heard = demo
+          ? await host.request("/demo/voice/hear", audio)
+          : await host.request("/onboard/voice/hear", { eth_address: session.eth, session: session.session, ...audio });
         const text = String(heard.text || "").trim();
         if (text) host.heard(text);
         else flash(WORDS.notHeard);
@@ -760,5 +808,11 @@ export function createAgentVoice(host) {
   });
 
   paint();
-  return { spoke, announce, request, opened, closed, asking, intro, sync: paint };
+  function compact() {
+    state.big = false;
+    state.settingsOpen = false;
+    paint();
+  }
+
+  return { spoke, announce, request, opened, closed, asking, intro, compact, sync: paint };
 }

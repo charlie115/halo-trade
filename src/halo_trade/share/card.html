@@ -1,0 +1,29 @@
+<!doctype html><html><head><meta charset="utf-8">
+<!-- The share card (card.png, 1200x630) for links to strategy pages. Drawn from this page by headless Chromium, with the app's Instrument Sans (sans.woff2) and mark (web/src/assets/mark.svg) put beside it. -->
+<style>
+@font-face { font-family: "Instrument Sans"; src: url("sans.woff2") format("woff2"); font-weight: 100 900; }
+html, body { margin: 0; width: 1200px; height: 630px; background: #141413; }
+body { font-family: "Instrument Sans", sans-serif; color: #f3f1ed; position: relative; overflow: hidden; }
+.glow { position: absolute; right: -160px; top: -200px; width: 720px; height: 720px; border-radius: 50%; background: radial-gradient(circle, rgba(235,106,51,0.22), rgba(235,106,51,0) 65%); }
+.frame { position: absolute; inset: 72px 84px; display: flex; flex-direction: column; justify-content: space-between; }
+.brand { display: flex; align-items: center; gap: 22px; font-size: 54px; font-weight: 600; letter-spacing: -0.02em; }
+.brand img { width: 76px; height: 76px; }
+.brand b { color: #eb6a33; font-weight: 600; }
+h1 { margin: 0; font-size: 76px; line-height: 1.04; font-weight: 600; letter-spacing: -0.035em; max-width: 900px; }
+.foot { display: flex; justify-content: space-between; align-items: baseline; font-size: 28px; color: #a8a49c; }
+.tree { position: absolute; right: 84px; top: 60px; width: 240px; height: 184px; }
+</style></head><body>
+<div class="glow"></div>
+<svg class="tree" viewBox="0 0 300 230" fill="none" stroke-linecap="round">
+  <path d="M40 200 C40 140 150 140 150 90" stroke="#5c5852" stroke-width="5"/>
+  <path d="M150 90 C150 50 90 50 90 20" stroke="#5c5852" stroke-width="5"/>
+  <path d="M150 90 C150 50 230 60 250 24" stroke="#eb6a33" stroke-width="6"/>
+  <circle cx="40" cy="200" r="13" fill="#f3f1ed"/><circle cx="150" cy="90" r="13" fill="#f3f1ed"/>
+  <circle cx="90" cy="20" r="11" fill="#5c5852"/><circle cx="250" cy="24" r="14" fill="#eb6a33"/>
+</svg>
+<div class="frame">
+  <div class="brand"><img src="mark.svg" alt=""><span>Halo<b>Trade</b></span></div>
+  <h1>A trading strategy you can change, replay and share.</h1>
+  <div class="foot"><span>Every move explained</span><span>On Injective</span></div>
+</div>
+</body></html>

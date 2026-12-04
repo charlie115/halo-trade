@@ -38,8 +38,8 @@ def market_view(ctx: Any) -> Optional[dict[str, Any]]:
     return None
 
 
-async def chat(service: Any, user: Any, text: str) -> dict[str, Any]:
-    return {"reply": NOT_HERE, "notice": True, "proposal": None, "left_today": 0}
+async def chat(service: Any, user: Any, text: str, *, bring: Any = None) -> dict[str, Any]:
+    return {"reply": NOT_HERE, "notice": True, "proposal": None, "bring": None, "left_today": 0}
 
 
 def chat_history(ctx: Any, user_id: int) -> dict[str, Any]:

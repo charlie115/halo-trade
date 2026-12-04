@@ -67,6 +67,7 @@ export function createChat(host) {
     panel: $("chat"),
     sub: $("chat-sub"),
     close: $("chat-close"),
+    size: $("chat-size"),
     log: $("chat-log"),
     chips: $("chat-chips"),
     form: $("chat-form"),
@@ -99,6 +100,27 @@ export function createChat(host) {
   typing.append(node("span", "visually-hidden", "Your agent is writing"), node("span", "dots"));
   typing.lastChild.setAttribute("aria-hidden", "true");
   typing.lastChild.append(node("i"), node("i"), node("i"));
+
+  let previousSize = "normal";
+  function setSize(size) {
+    if (size === "expanded") previousSize = els.panel.dataset.size || "normal";
+    els.panel.dataset.size = size;
+    const expanded = size === "expanded";
+    els.size.setAttribute("aria-pressed", String(expanded));
+    els.size.title = expanded ? "Restore chat size" : "Expand chat";
+    els.size.setAttribute("aria-label", els.size.title);
+  }
+
+  // On mobile the software keyboard can shrink the visual viewport independently of layout.
+  const viewport = window.visualViewport;
+  function fitKeyboard() {
+    if (!viewport || !open || viewport.scale !== 1) return;
+    els.panel.style.setProperty("--chat-visible-height", `${viewport.height}px`);
+    const below = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+    els.panel.style.setProperty("--chat-keyboard", `${below}px`);
+  }
+  viewport?.addEventListener("resize", fitKeyboard);
+  viewport?.addEventListener("scroll", fitKeyboard);
 
   function applyLabel() {
     if (host.demo()) return "Apply in this example";
@@ -178,6 +200,17 @@ export function createChat(host) {
       message.card.setAttribute("aria-label", "Proposed change to your settings");
       el.append(message.card);
       paintCard(message);
+    }
+    // A transfer in from another chain: the page's own card, which asks for the cost and hands the wallet the transfer.
+    if (message.bring && host.bringCard) {
+      const card = host.bringCard(message.bring);
+      if (card) {
+        el.append(card);
+        // It grows as the cost comes in and the transfer goes on: the newest of it stays in view, as a new message would.
+        if (typeof ResizeObserver === "function") new ResizeObserver(() => {
+          if (atEnd) toEnd();
+        }).observe(card);
+      }
     }
     message.el = el;
     return message;
@@ -271,7 +304,7 @@ export function createChat(host) {
           if (message.proposal && message.state === "pending") setState(message, "stale");
         });
       }
-      const said = add({ role: body.notice ? "notice" : "assistant", text: String(body.reply || ""), proposal: body.proposal || null, state: "pending" });
+      const said = add({ role: body.notice ? "notice" : "assistant", text: String(body.reply || ""), proposal: body.proposal || null, bring: body.bring || null, state: "pending" });
       host.spoke?.(body, said.el.querySelector(".msg-text")); // the agent's face and voice, when the page has them
     } catch (error) {
       if (mine !== epoch) return;
@@ -343,10 +376,13 @@ export function createChat(host) {
     if (!host.available()) return;
     fromButton = viaButton;
     open = true;
+    fitKeyboard();
     sync();
     paint();
     loadHistory();
-    els.input.focus();
+    // A visitor opening the character on a phone can start speaking without a keyboard covering it.
+    if (window.matchMedia("(pointer: coarse)").matches) els.log.focus({ preventScroll: true });
+    else els.input.focus();
     host.opened?.(Boolean(text));
     if (text) submit(text);
   }
@@ -365,6 +401,7 @@ export function createChat(host) {
   function reset() {
     epoch += 1;
     open = false;
+    setSize("normal");
     sending = false;
     messages = [];
     heardEvents.clear();
@@ -379,8 +416,11 @@ export function createChat(host) {
 
   els.launch.addEventListener("click", () => show("", true));
   els.close.addEventListener("click", hide);
+  els.size.addEventListener("click", () => setSize(els.panel.dataset.size === "expanded" ? previousSize : "expanded"));
   els.panel.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") hide();
+    if (event.key !== "Escape") return;
+    if (els.panel.dataset.size === "expanded") setSize(previousSize);
+    else hide();
   });
   els.form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -452,5 +492,11 @@ export function createChat(host) {
   });
 
   paint();
-  return { sync, reset, say, pull, open: show, submit: (text) => show(text) };
+  function revealView() {
+    if (!open) return;
+    setSize("beside-view");
+    // Dismiss a phone keyboard while keeping subsequent voice input and the transcript available.
+    if (els.input === document.activeElement) els.size.focus({ preventScroll: true });
+  }
+  return { sync, reset, say, pull, revealView, open: show, submit: (text) => open ? submit(text) : show(text) };
 }

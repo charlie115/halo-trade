@@ -59,6 +59,15 @@ def check_llm_base_url(url: str) -> None:
     _check_url("HALO_LLM_BASE_URL", url, _LLM_URL_RE, "scheme://host[:port][/path]")
 
 
+def parse_allowed_wallets(value: str) -> frozenset[str]:
+    """`HALO_ALLOWED_WALLETS`: comma-separated 0x addresses, as a wallet shows them. Lowercased."""
+    wallets = [entry.strip() for entry in value.split(",") if entry.strip()]
+    for wallet in wallets:
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", wallet):
+            raise ConfigError("HALO_ALLOWED_WALLETS must list 0x wallet addresses, separated by commas")
+    return frozenset(wallet.lower() for wallet in wallets)
+
+
 def parse_trusted_proxies(value: str) -> tuple[Network, ...]:
     """`HALO_TRUSTED_PROXY`: comma-separated IPs or CIDRs of the reverse proxy in front of us."""
     if "*" in value:
@@ -117,14 +126,64 @@ def _check_limits(settings: Settings) -> None:
         raise ConfigError("HALO_SKIP_MOVE_ATR must be at least 0 and below HALO_WAKE_MOVE_ATR")
 
 
+_GRPC_ENDPOINT = re.compile(r"[A-Za-z0-9.-]+:[0-9]{1,5}")
+
+
+def _check_endpoints(settings: Settings) -> None:
+    """A paid RPC or our own node: gRPC as host:port (TLS), the LCD over https, Tendermint over wss."""
+    for name, value in (
+        ("HALO_CHAIN_GRPC", settings.chain_grpc), ("HALO_CHAIN_EXCHANGE_GRPC", settings.chain_exchange_grpc),
+        ("HALO_CHAIN_EXPLORER_GRPC", settings.chain_explorer_grpc), ("HALO_CHAIN_STREAM_GRPC", settings.chain_stream_grpc),
+    ):
+        if value and not _GRPC_ENDPOINT.fullmatch(value):
+            raise ConfigError(f"{name} must be host:port")
+    for name, value, scheme in (("HALO_CHAIN_LCD", settings.chain_lcd, "https"), ("HALO_CHAIN_TM_WEBSOCKET", settings.chain_tm_websocket, "wss")):
+        if not value:
+            continue
+        parts = urlsplit(value)
+        if parts.scheme != scheme or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+            raise ConfigError(f"{name} must be a plain {scheme}:// address")
+
+
+MAX_STREAM_REUSE_S = 300
+MAX_BRIDGE_USD = 10_000  # one transfer; the deposit cap is far below it
+
+
+def _check_rounds(settings: Settings) -> None:
+    """The hourly rounds' numbers, refused at start rather than in the middle of a round."""
+    from datetime import datetime
+
+    for name, text in (("HALO_ROUNDS_FROM", settings.rounds_from), *(("HALO_ROUNDS_SKIP", part) for part in settings.rounds_skip.split(","))):
+        if text.strip():
+            try:
+                datetime.strptime(text.strip(), "%Y-%m-%dT%H")
+            except ValueError:
+                raise ConfigError(f"{name} hours are UTC, written like 2026-12-06T03") from None
+    if not 0 < settings.rounds_size_mult <= 5:
+        raise ConfigError("HALO_ROUNDS_SIZE_MULT must be above 0 and at most 5 (it is also capped at HALO_MAX_LEVERAGE)")
+    if not Decimal("0.005") <= settings.rounds_stop_pct <= Decimal("0.2"):
+        raise ConfigError("HALO_ROUNDS_STOP_PCT must be 0.005 to 0.2")
+    if not 0 < settings.rounds_daily_loss <= 1:
+        raise ConfigError("HALO_ROUNDS_DAILY_LOSS must be above 0 and at most 1")
+    if settings.rounds_seats < 1 or settings.rounds_max_members < 1:
+        raise ConfigError("HALO_ROUNDS_SEATS and HALO_ROUNDS_MAX_MEMBERS must be at least 1")
+
+
 def validate_settings(settings: Settings) -> None:
     """Refuses to start on a dangerous setup. Warnings are for what is merely worth noticing."""
     check_public_base_url(settings.public_base_url)
+    _check_endpoints(settings)
     check_llm_base_url(settings.llm_base_url)
     parse_trusted_proxies(settings.trusted_proxy)
+    invited = parse_allowed_wallets(settings.allowed_wallets)
     _check_limits(settings)
     if os.environ.get("HALO_DESK_ENABLED", "1") not in ("0", "1"):
         raise ConfigError("HALO_DESK_ENABLED must be 0 or 1")
+    if os.environ.get("HALO_CHAIN_STREAM", "1") not in ("0", "1"):
+        raise ConfigError("HALO_CHAIN_STREAM must be 0 or 1")
+    # A read the stream vouches for still misses an order cancelled from outside: keep that bounded.
+    if not 1 <= settings.stream_reuse_s <= MAX_STREAM_REUSE_S:
+        raise ConfigError(f"HALO_STREAM_REUSE_S must be 1 to {MAX_STREAM_REUSE_S}")
     if "*" in os.environ.get("FORWARDED_ALLOW_IPS", ""):
         raise ConfigError("FORWARDED_ALLOW_IPS=* would let any client forge its address; set HALO_TRUSTED_PROXY instead")
     if settings.chat_acts and settings.network == "mainnet":
@@ -138,6 +197,30 @@ def validate_settings(settings: Settings) -> None:
             raise ConfigError("mainnet needs HALO_GRANTEE_KEY_PATH")
         if not settings.allow_mainnet:
             raise ConfigError("mainnet needs HALO_ALLOW_MAINNET")
+        if not invited:
+            raise ConfigError("mainnet needs HALO_ALLOWED_WALLETS: only invited wallets may put real money in")
+    if settings.rounds_on:
+        _check_rounds(settings)
+    if settings.reown_project_id and not re.fullmatch(r"[0-9a-f]{32}", settings.reown_project_id):
+        raise ConfigError("HALO_REOWN_PROJECT_ID must be the 32 hex characters Reown's dashboard shows for the project")
+    if settings.bridge_on:
+        if not 0 < settings.bridge_min_usd <= settings.bridge_max_usd <= MAX_BRIDGE_USD:
+            raise ConfigError(f"HALO_BRIDGE_MIN_USD and HALO_BRIDGE_MAX_USD must be above 0, in order, and at most {MAX_BRIDGE_USD}")
+        if not settings.bridge_min_usd <= settings.bridge_debridge_min_usd <= settings.bridge_max_usd:
+            raise ConfigError("HALO_BRIDGE_DEBRIDGE_MIN_USD must be between HALO_BRIDGE_MIN_USD and HALO_BRIDGE_MAX_USD")
+        if not settings.bridge_min_usd <= settings.bridge_lifi_min_usd <= settings.bridge_max_usd:
+            raise ConfigError("HALO_BRIDGE_LIFI_MIN_USD must be between HALO_BRIDGE_MIN_USD and HALO_BRIDGE_MAX_USD")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,23}", settings.bridge_lifi_integrator):
+            raise ConfigError("HALO_BRIDGE_LIFI_INTEGRATOR must be 1 to 23 letters, digits, dots, dashes or underscores")
+        if not 1 <= settings.bridge_wallet_daily <= 100:
+            raise ConfigError("HALO_BRIDGE_WALLET_DAILY must be 1 to 100")
+        if settings.bridge_debridge_referral and not re.fullmatch(r"[0-9]{1,10}", settings.bridge_debridge_referral):
+            raise ConfigError("HALO_BRIDGE_DEBRIDGE_REFERRAL must be the referral code's number")
+        for name, value in os.environ.items():
+            if name.startswith("HALO_BRIDGE_RPC_") or name == "HALO_BRIDGE_INJ_EVM_RPC":
+                parts = urlsplit(value)
+                if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.fragment:
+                    raise ConfigError(f"{name} must be a plain https:// address")
     if settings.telegram_bot_token and len(settings.telegram_webhook_secret) < MIN_WEBHOOK_SECRET_CHARS:
         raise ConfigError(f"HALO_TELEGRAM_WEBHOOK_SECRET must be at least {MIN_WEBHOOK_SECRET_CHARS} characters when a bot token is set")
     if settings.alert_telegram_chat:
@@ -147,6 +230,8 @@ def validate_settings(settings: Settings) -> None:
             raise ConfigError("HALO_ALERT_TELEGRAM_CHAT needs HALO_TELEGRAM_BOT_TOKEN: the alerts go through that bot")
     if not settings.alert_webhook and not settings.alert_telegram_chat:
         logger.warning("HALO_ALERT_WEBHOOK and HALO_ALERT_TELEGRAM_CHAT are empty: alerts are stored but nobody is notified")
+    if settings.demo_voice and not settings.voice_on:
+        logger.warning("HALO_DEMO_VOICE=on does nothing while HALO_VOICE is off: the example stays silent")
     if not settings.llm_configured:
         logger.warning("HALO_LLM_API_KEY or HALO_LLM_MODEL is empty: the agent cannot be started")
     elif settings.desk_enabled and settings.analyst_daily_calls == 0:

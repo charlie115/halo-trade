@@ -39,12 +39,12 @@ from .watcher import Watcher
 
 logger = logging.getLogger(__name__)
 
-OPTIONAL_ROUTERS = ("halo_trade.onboarding", "halo_trade.stats", "halo_trade.public_record", "halo_trade.strategy_pages", "halo_trade.studio", "halo_trade.telegram", "halo_trade.lab.web", "halo_trade.voice")
+OPTIONAL_ROUTERS = ("halo_trade.onboarding", "halo_trade.stats", "halo_trade.public_record", "halo_trade.strategy_pages", "halo_trade.studio", "halo_trade.bridge", "halo_trade.gas", "halo_trade.telegram", "halo_trade.lab.web", "halo_trade.voice", "halo_trade.rounds_api")
 _UNKNOWN_ON_FAILURE = frozenset({"/v1/submit", "/v1/close", "/onboard/agent/close"})
 MAX_BODY_BYTES = 16 * 1024  # every legitimate request is far under this
 # A 4096-character message is up to twelve bytes per character once JSON escapes it, and an update
 # can also carry the message it replies to. The webhook's secret check runs after this limit.
-PATH_BODY_LIMITS = {"/telegram/webhook": 256 * 1024, "/onboard/voice/hear": 1_400_000}  # a spoken question, base64
+PATH_BODY_LIMITS = {"/telegram/webhook": 256 * 1024, "/onboard/voice/hear": 1_400_000, "/demo/voice/hear": 1_400_000}  # a spoken question, base64
 
 
 class BodySizeLimit:
@@ -192,18 +192,29 @@ def _register(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def _run_background(app: FastAPI) -> AsyncIterator[None]:
-    """Serve the watcher, its watchdog, the market recorder if an archive is set, and any Telegram
-    worker for the life of the app. With the engine present, also its loops and the price monitor
+    """Serve the watcher, its watchdog, the chain stream, the market recorder if an archive is set,
+    and any Telegram worker for the life of the app. With the engine present, also its loops and the price monitor
     that brings a decision forward."""
     watcher: Watcher = app.state.watcher
     stop = asyncio.Event()
     tasks = [asyncio.create_task(watcher.run(stop)), asyncio.create_task(watcher.watchdog(stop))]
+    run_stream = getattr(app.state.ctx.chain, "run_stream", None)  # the Injective backend has one
+    if run_stream is not None and app.state.ctx.settings.chain_stream:
+        tasks.append(asyncio.create_task(run_stream(stop)))
     engine = plugin.engine()
     if engine is not None:
         tasks.append(asyncio.create_task(app.state.monitor.run(stop)))
         tasks.extend(asyncio.create_task(loop) for loop in engine.loops(app.state, stop))
     if app.state.ctx.archive is not None:
         tasks.append(asyncio.create_task(recorder.Recorder(app.state.ctx, app.state.ctx.archive).run(stop)))
+    if app.state.ctx.settings.bridge_on:
+        from . import bridge  # Lazy: unused when nothing is brought in.
+
+        tasks.append(asyncio.create_task(bridge.service(app.state).run(stop)))
+    if app.state.ctx.settings.rounds_on:
+        from .rounds import RoundRunner  # Lazy: unused while the rounds are off.
+
+        tasks.append(asyncio.create_task(RoundRunner(app.state.service).run(stop)))
     if app.state.ctx.settings.telegram_configured:
         from .telegram import TelegramWorker  # Lazy: unused when no bot is configured.
 
@@ -215,6 +226,9 @@ async def _run_background(app: FastAPI) -> AsyncIterator[None]:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        brought = getattr(app.state, "bridge", None)  # made on the first `/bridge/*` call or by the sweep above
+        if brought is not None:
+            await brought.aclose()
         hub = getattr(app.state, "live_hub", None)  # made on the first `/onboard/live` socket
         if hub is not None:
             await hub.close()

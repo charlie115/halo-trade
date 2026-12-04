@@ -131,6 +131,7 @@
 .result-row dt { display: flex; align-items: center; gap: 0.5rem; min-width: 0; color: var(--ink-3); font-size: var(--fs-meta); }
 .result-row dt a { overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .result-row dd { font-size: var(--fs-value); font-weight: 500; line-height: var(--lh-tight); font-variant-numeric: tabular-nums; }
+.result-row dd.result-detail { color: var(--ink-3); font-size: var(--fs-meta); font-weight: 400; }
 .result-key { flex: none; width: 0.875rem; height: 0.1875rem; border-radius: 2px; }
 .is-this .result-key { background: var(--ink); }
 .is-base .result-key { background: none; border-top: 2px dashed var(--ink-3); }
@@ -141,7 +142,9 @@
 .line-base { stroke: var(--ink-3); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .line-hold { stroke: var(--ema-slow); stroke-width: 1.5; }
 .result-when { color: var(--ink-3); font-size: var(--fs-meta); }
-.strategy-actions { margin-top: 0; }
+.strategy-actions { margin-top: 0; align-items: center; }
+.strategy-actions .inline { display: inline-flex; align-items: center; flex: none; min-height: 2.75rem; padding-inline: .5rem; color: var(--ink-2); font-weight: 500; }
+.strategy-actions .inline::after { content: none; }
 .strategy-folds { display: grid; gap: 0.75rem; max-width: 56rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
 .strategy-fold > :not(summary) { max-width: 44rem; }
 .strategy-fold .plan-backtest { max-width: none; padding-top: 0; border-top: 0; }
@@ -155,6 +158,7 @@
 /* The tree and the list: a name with its result, its changes as chips. */
 .tree-name-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
 .tree-result { font-size: var(--fs-meta); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tree-result.is-quiet { color: var(--ink-3); font-weight: 400; }
 .tree-changes { margin-top: 0.25rem; }
 .strategy-card .chips { grid-column: 1; }
 
@@ -162,6 +166,7 @@
   .result-vs { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .result-row { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
   .result-row dd { font-size: var(--fs-title); }
+  .result-row dd.result-detail { grid-column: 1 / -1; }
 }
 
 /* Talking to it (studio): the conversation, a few things to say, and the box. The AI's lines sit on
@@ -180,3 +185,9 @@
 .fork-presets { justify-self: start; }
 .fork-presets[hidden] { display: none; }
 #make .fork-body { max-width: none; }
+
+.trial-actions { display: grid; justify-items: start; gap: .5rem; }
+#result-fold .result-card { margin-top: .75rem; }
+.fork-more > summary { min-height: 2.75rem; align-content: center; }
+.fork-more[open] > .fork-presets { margin-block: .5rem; }
+.studio-ideas .studio-idea { min-height: 2.75rem; }

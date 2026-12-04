@@ -1,0 +1,36 @@
+{
+ "note": "LI.FI /v1/status for a finished transfer from Base to Injective, as answered on 2026-12-03, cut down to what is read.",
+ "response": {
+  "transactionId": "0x066e09dda0d43cdc79b8ea6694b5ab318a19d746d95bd77427247146b5d63a55",
+  "sending": {
+   "txHash": "0x14f43e66d25eaec9c95ba917d27d77ea50299ed1a7558272163e09a85623aa97",
+   "chainId": 8453,
+   "amount": "66155412",
+   "token": {
+    "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "chainId": 8453,
+    "symbol": "USDC",
+    "decimals": 6
+   },
+   "timestamp": 1796304054
+  },
+  "receiving": {
+   "txHash": "0x1804d4ec1517c4bca4709ba138a95bd4acf03dac1affd154bddbb86d9ecc8a82",
+   "chainId": 1776,
+   "amount": "65478796",
+   "token": {
+    "address": "0xa00C59fF5a080D2b954d0c75e46E22a0c371235a",
+    "chainId": 1776,
+    "symbol": "USDC",
+    "decimals": 6
+   },
+   "timestamp": 1796304060
+  },
+  "fromAddress": "0xac46193a68003a446102b7802c9323d04e5a5040",
+  "toAddress": "0xac46193a68003a446102b7802c9323d04e5a5040",
+  "tool": "polymer",
+  "status": "DONE",
+  "substatus": "COMPLETED",
+  "substatusMessage": "The transfer is complete."
+ }
+}

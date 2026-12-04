@@ -29,6 +29,8 @@ def make_chain(settings: Settings) -> ChainBackend:
             reference_candles=ReferenceCandles(symbol_for(settings.market_ticker)) if settings.candle_source else None,
             chain_rps=settings.chain_rps,
             indexer_rps=settings.indexer_rps,
+            endpoints=settings.chain_endpoints,
+            stream_reuse_ms=settings.stream_reuse_s * 1000,
         )
 
     raise ValueError(f"unknown chain backend {settings.chain_backend!r}")

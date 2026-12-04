@@ -1,0 +1,206 @@
+{
+ "deposit": {
+  "typed": {
+   "types": {
+    "EIP712Domain": [
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "version",
+      "type": "string"
+     },
+     {
+      "name": "chainId",
+      "type": "uint256"
+     },
+     {
+      "name": "verifyingContract",
+      "type": "address"
+     },
+     {
+      "name": "salt",
+      "type": "string"
+     }
+    ],
+    "Tx": [
+     {
+      "name": "context",
+      "type": "string"
+     },
+     {
+      "name": "msgs",
+      "type": "string"
+     }
+    ]
+   },
+   "primaryType": "Tx",
+   "domain": {
+    "name": "Injective Web3",
+    "version": "1.0.0",
+    "chainId": "0xaa36a7",
+    "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+    "salt": "0"
+   },
+   "message": {
+    "context": "{\"account_number\":15550784,\"chain_id\":\"injective-888\",\"fee\":{\"amount\":[{\"denom\":\"inj\",\"amount\":\"80000000000000\"}],\"gas\":500000,\"payer\":\"inj13fvetcx8wyd0nk0epjx5gtjz6hgujklsc5kwdy\"},\"memo\":\"\",\"sequence\":7,\"timeout_height\":123456}",
+    "msgs": "[{\"@type\":\"/injective.exchange.v2.MsgDeposit\",\"sender\":\"inj1d3udqhxa73pjqw955tvpzm55xhmv8cs3m3vvpn\",\"subaccount_id\":\"0x6c78d05cddf4432038b4a2d8116e9435f6c3e211000000000000000000000001\",\"amount\":{\"denom\":\"erc20:0x0C382e685bbeeFE5d3d9C29e29E341fEE8E84C5d\",\"amount\":\"100000\"}}]"
+   }
+  },
+  "digest": "0xf23106895becb6f84f8fb04c9fbb83b37ca90905c66f88a7ed8e4e83e4922c53"
+ },
+ "withdraw": {
+  "typed": {
+   "types": {
+    "EIP712Domain": [
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "version",
+      "type": "string"
+     },
+     {
+      "name": "chainId",
+      "type": "uint256"
+     },
+     {
+      "name": "verifyingContract",
+      "type": "address"
+     },
+     {
+      "name": "salt",
+      "type": "string"
+     }
+    ],
+    "Tx": [
+     {
+      "name": "context",
+      "type": "string"
+     },
+     {
+      "name": "msgs",
+      "type": "string"
+     }
+    ]
+   },
+   "primaryType": "Tx",
+   "domain": {
+    "name": "Injective Web3",
+    "version": "1.0.0",
+    "chainId": "0xaa36a7",
+    "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+    "salt": "0"
+   },
+   "message": {
+    "context": "{\"account_number\":15550784,\"chain_id\":\"injective-888\",\"fee\":{\"amount\":[{\"denom\":\"inj\",\"amount\":\"80000000000000\"}],\"gas\":500000,\"payer\":\"inj13fvetcx8wyd0nk0epjx5gtjz6hgujklsc5kwdy\"},\"memo\":\"\",\"sequence\":7,\"timeout_height\":123456}",
+    "msgs": "[{\"@type\":\"/injective.exchange.v2.MsgWithdraw\",\"sender\":\"inj1d3udqhxa73pjqw955tvpzm55xhmv8cs3m3vvpn\",\"subaccount_id\":\"0x6c78d05cddf4432038b4a2d8116e9435f6c3e211000000000000000000000001\",\"amount\":{\"denom\":\"erc20:0x0C382e685bbeeFE5d3d9C29e29E341fEE8E84C5d\",\"amount\":\"100000\"}}]"
+   }
+  },
+  "digest": "0x72fd27a4427e3a0db8b983402f2b2a92ab545387aa3b5e5fef7ecd1ceb2c3e06"
+ },
+ "grant": {
+  "typed": {
+   "types": {
+    "EIP712Domain": [
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "version",
+      "type": "string"
+     },
+     {
+      "name": "chainId",
+      "type": "uint256"
+     },
+     {
+      "name": "verifyingContract",
+      "type": "address"
+     },
+     {
+      "name": "salt",
+      "type": "string"
+     }
+    ],
+    "Tx": [
+     {
+      "name": "context",
+      "type": "string"
+     },
+     {
+      "name": "msgs",
+      "type": "string"
+     }
+    ]
+   },
+   "primaryType": "Tx",
+   "domain": {
+    "name": "Injective Web3",
+    "version": "1.0.0",
+    "chainId": "0xaa36a7",
+    "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+    "salt": "0"
+   },
+   "message": {
+    "context": "{\"account_number\":15550784,\"chain_id\":\"injective-888\",\"fee\":{\"amount\":[{\"denom\":\"inj\",\"amount\":\"96000000000000\"}],\"gas\":600000,\"payer\":\"inj13fvetcx8wyd0nk0epjx5gtjz6hgujklsc5kwdy\"},\"memo\":\"\",\"sequence\":7,\"timeout_height\":123456}",
+    "msgs": "[{\"@type\":\"/cosmos.authz.v1beta1.MsgGrant\",\"granter\":\"inj1d3udqhxa73pjqw955tvpzm55xhmv8cs3m3vvpn\",\"grantee\":\"inj13fvetcx8wyd0nk0epjx5gtjz6hgujklsc5kwdy\",\"grant\":{\"authorization\":{\"@type\":\"/injective.exchange.v2.CreateDerivativeMarketOrderAuthz\",\"subaccount_id\":\"0x6c78d05cddf4432038b4a2d8116e9435f6c3e211000000000000000000000001\",\"market_ids\":[\"0xfd704649cf3a1b7c4d0e0e9a5d7d29bf0d8af1b1ea8e85c9b0d5e5e5f5d5c5b5\"]},\"expiration\":\"2027-01-15T08:00:00Z\"}},{\"@type\":\"/cosmos.authz.v1beta1.MsgGrant\",\"granter\":\"inj1d3udqhxa73pjqw955tvpzm55xhmv8cs3m3vvpn\",\"grantee\":\"inj13fvetcx8wyd0nk0epjx5gtjz6hgujklsc5kwdy\",\"grant\":{\"authorization\":{\"@type\":\"/injective.exchange.v2.CancelDerivativeOrderAuthz\",\"subaccount_id\":\"0x6c78d05cddf4432038b4a2d8116e9435f6c3e211000000000000000000000001\",\"market_ids\":[\"0xfd704649cf3a1b7c4d0e0e9a5d7d29bf0d8af1b1ea8e85c9b0d5e5e5f5d5c5b5\"]},\"expiration\":\"2027-01-15T08:00:00Z\"}}]"
+   }
+  },
+  "digest": "0x9e18db89cd237f512e396a1f44b80b4a70d95e1ab829cbb4a99cf430fe5f35e3"
+ },
+ "revoke": {
+  "typed": {
+   "types": {
+    "EIP712Domain": [
+     {
+      "name": "name",
+      "type": "string"
+     },
+     {
+      "name": "version",
+      "type": "string"
+     },
+     {
+      "name": "chainId",
+      "type": "uint256"
+     },
+     {
+      "name": "verifyingContract",
+      "type": "address"
+     },
+     {
+      "name": "salt",
+      "type": "string"
+     }
+    ],
+    "Tx": [
+     {
+      "name": "context",
+      "type": "string"
+     },
+     {
+      "name": "msgs",
+      "type": "string"
+     }
+    ]
+   },
+   "primaryType": "Tx",
+   "domain": {
+    "name": "Injective Web3",
+    "version": "1.0.0",
+    "chainId": "0xaa36a7",
+    "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+    "salt": "0"
+   },
+   "message": {
+    "context": "{\"account_number\":15550784,\"chain_id\":\"injective-888\",\"fee\":{\"amount\":[{\"denom\":\"inj\",\"amount\":\"72000000000000\"}],\"gas\":450000,\"payer\":\"inj13fvetcx8wyd0nk0epjx5gtjz6hgujklsc5kwdy\"},\"memo\":\"\",\"sequence\":7,\"timeout_height\":123456}",
+    "msgs": "[{\"@type\":\"/cosmos.authz.v1beta1.MsgRevoke\",\"granter\":\"inj1d3udqhxa73pjqw955tvpzm55xhmv8cs3m3vvpn\",\"grantee\":\"inj13fvetcx8wyd0nk0epjx5gtjz6hgujklsc5kwdy\",\"msg_type_url\":\"/injective.exchange.v2.MsgCreateDerivativeMarketOrder\"},{\"@type\":\"/cosmos.authz.v1beta1.MsgRevoke\",\"granter\":\"inj1d3udqhxa73pjqw955tvpzm55xhmv8cs3m3vvpn\",\"grantee\":\"inj13fvetcx8wyd0nk0epjx5gtjz6hgujklsc5kwdy\",\"msg_type_url\":\"/injective.exchange.v2.MsgCancelDerivativeOrder\"}]"
+   }
+  },
+  "digest": "0xa7e94f52a4c164a9e0381e44b59c55a7dd1c998537a055582daa35bfd1a471fc"
+ }
+}

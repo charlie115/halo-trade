@@ -12,6 +12,7 @@ compose.deploy.yaml
 .public/
 .env.*
 !.env.example
+!.env.mainnet.example
 
 # A portrait character's drawn frames and Codex logs (characters/<id>/src/README.md): large, made again on demand.
 characters/*/src/raw/

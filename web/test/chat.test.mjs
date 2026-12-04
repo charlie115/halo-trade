@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { demoAnswer, demoApply, demoProposal, settingsLine } from "../src/chat-demo.js";
+import { requestedView } from "../src/chat-navigation.js";
 import { proposalRows, stillCurrent } from "../src/chat.js";
 import { demoData } from "../src/demo.js";
 
@@ -154,6 +155,10 @@ test("every question the page offers as a chip has an answer of its own", () => 
   const chips = [...new Set([...html.matchAll(/data-ask="([^"]+)"/g)].map((match) => match[1]))];
   assert.ok(chips.length >= 4, "the chips were not found in the page");
   for (const text of chips) {
+    if (requestedView(text)) {
+      assert.ok(html.includes(`data-view="${requestedView(text)}"`), text);
+      continue;
+    }
     const { reply } = demoAnswer(text, example());
     assert.ok(reply.length > 0, text);
     assert.doesNotMatch(reply, FALLBACK, text);

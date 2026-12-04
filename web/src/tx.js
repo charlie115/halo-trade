@@ -172,6 +172,8 @@ export async function assembleTx({
   typedData,
   signature,
   accountPubKeyBase64,
+  feePayer = null,
+  feePayerSig = null,
 }) {
   const pubKey = accountPubKeyBase64 || hexToBase64(await recoverTypedSignaturePubKey(typedData, signature));
   const { txRaw } = createTransaction({
@@ -185,7 +187,10 @@ export async function assembleTx({
     accountNumber,
     chainId,
   });
-  const signed = createTxRawEIP712(txRaw, createWeb3Extension({ evmChainId }));
+  // A fee paid by another account (Injective's fee delegation): its address and its signature of the
+  // same typed data ride in the web3 extension. The fee in the transaction itself names no payer.
+  const delegated = feePayer && feePayerSig ? { feePayer, feePayerSig: hexToBuff(feePayerSig) } : {};
+  const signed = createTxRawEIP712(txRaw, createWeb3Extension({ evmChainId, ...delegated }));
   signed.signatures = [hexToBuff(signature)];
   return signed;
 }

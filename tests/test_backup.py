@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import gzip
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -30,11 +31,15 @@ def test_a_copy_is_one_whole_file_with_the_rows(env, tmp_path):
     folder = tmp_path / "copies"
     folder.mkdir()
     last = backup.run_once(env.db_path, str(folder), NOW)
-    copy = folder / "halo-20261130T1517Z.sqlite"
-    assert last == {"file": copy.name, "bytes": copy.stat().st_size, "finished_ms": NOW, "rows": last["rows"]}
+    copy = folder / "halo-20261130T1517Z.sqlite.gz"
+    assert last == {"file": copy.name, "bytes": copy.stat().st_size, "raw_bytes": last["raw_bytes"], "finished_ms": NOW, "rows": last["rows"]}
     assert last["rows"]["users"] == 1 and last["rows"]["trades"] == 0
+    assert last["bytes"] < last["raw_bytes"]  # kept packed
     assert sorted(path.name for path in folder.iterdir()) == [copy.name, "last.json"]  # no -wal, -shm or .partial
-    conn = sqlite3.connect(copy)
+    unpacked = tmp_path / "unpacked.sqlite"
+    unpacked.write_bytes(gzip.decompress(copy.read_bytes()))
+    assert unpacked.stat().st_size == last["raw_bytes"]
+    conn = sqlite3.connect(unpacked)
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()
@@ -64,7 +69,7 @@ def test_a_copy_that_fails_its_check_is_not_kept(env, tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "_check", broken)
     with pytest.raises(backup.BackupError):
         backup.run_once(env.db_path, str(tmp_path), NOW)
-    assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith("halo-")) == ["halo-20261130T1417Z.sqlite"]
+    assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith("halo-")) == ["halo-20261130T1417Z.sqlite.gz"]
     assert (tmp_path / "last.json").read_text() == before
 
 
@@ -85,13 +90,13 @@ def test_prune_keeps_hours_then_days_then_weeks(tmp_path):
     (tmp_path / "last.json").touch()
     (tmp_path / "unrelated.txt").touch()
     removed = backup.prune(str(tmp_path), NOW)
-    kept = sorted((path.name for path in tmp_path.glob("halo-*.sqlite")), reverse=True)
+    kept = sorted((path.name for path in tmp_path.glob("halo-*.sqlite")), reverse=True)  # the plain copies made before 12-02
     assert set(kept) | set(removed) == set(made) and not set(kept) & set(removed)
     assert (tmp_path / "last.json").exists() and (tmp_path / "unrelated.txt").exists()
     stamps = [backup._stamp_ms(name[5:-7]) for name in kept]
-    recent = [at for at in stamps if NOW - at < 48 * HOUR]
-    assert len(recent) == 48
-    older = [at for at in stamps if NOW - at >= 48 * HOUR]
+    recent = [at for at in stamps if NOW - at < 24 * HOUR]
+    assert len(recent) == 24
+    older = [at for at in stamps if NOW - at >= 24 * HOUR]
     # The newest of each UTC day up to 14 days back: all at 23:17, the last copy of its day.
     daily = [at for at in older if NOW - at < 14 * DAY]
     assert daily and all(datetime.fromtimestamp(at / 1000, tz=timezone.utc).hour == 23 for at in daily)
@@ -185,3 +190,43 @@ def test_last_json_that_cannot_be_read_counts_as_none(tmp_path):
     assert backup.read_last(str(tmp_path)) is None
     (tmp_path / "last.json").write_text(json.dumps({"finished_ms": "soon"}))
     assert backup.read_last(str(tmp_path)) is None
+
+
+
+def test_prune_counts_packed_and_plain_copies_alike(tmp_path):
+    plain = tmp_path / f"halo-{backup._stamp(NOW - 3 * DAY)}.sqlite"
+    packed_old = tmp_path / f"halo-{backup._stamp(NOW - 3 * DAY + HOUR)}.sqlite.gz"
+    packed_new = tmp_path / f"halo-{backup._stamp(NOW - HOUR)}.sqlite.gz"
+    for path in (plain, packed_old, packed_new):
+        path.touch()
+    removed = backup.prune(str(tmp_path), NOW)
+    assert removed == [plain.name]  # same day as a newer copy, past the hours kept
+    assert packed_old.exists() and packed_new.exists()
+
+
+def test_a_plain_copy_from_before_packing_still_restores(env, tmp_path):
+    folder = tmp_path / "copies"
+    folder.mkdir()
+    env.add_user()
+    last = backup.run_once(env.db_path, str(folder), NOW)
+    plain = folder / last["file"].removesuffix(".gz")
+    plain.write_bytes(gzip.decompress((folder / last["file"]).read_bytes()))
+    (folder / last["file"]).unlink()
+    env.add_user()
+    env.conn().close()
+    backup.restore(env.db_path, str(folder), plain.name, NOW + HOUR)
+    assert _users(Path(env.db_path)) == 1
+
+
+def test_a_damaged_packed_copy_is_refused_and_the_live_file_is_untouched(env, tmp_path):
+    folder = tmp_path / "copies"
+    folder.mkdir()
+    env.add_user()
+    last = backup.run_once(env.db_path, str(folder), NOW)
+    (folder / last["file"]).write_bytes(gzip.compress(b"not a database"))
+    env.add_user()
+    env.conn().close()
+    with pytest.raises((backup.BackupError, sqlite3.DatabaseError)):
+        backup.restore(env.db_path, str(folder), last["file"], NOW + HOUR)
+    assert _users(Path(env.db_path)) == 2
+    assert not Path(env.db_path + ".restoring").exists()

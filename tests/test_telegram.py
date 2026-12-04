@@ -557,6 +557,11 @@ async def test_a_lagging_read_is_reported_unavailable_never_as_no_position(bot):
     bot.env.chain.advance_block()
     bot.env.chain.set_read_lag(bot.env.chain.height - before)
     assert bot.env.position(user) is not None
+    # Within seconds of the service's own read, that read is what the reply shows: the lagging node is not asked.
+    text = await bot.ask(500, "/status")
+    assert "Position: long" in text and "Position: none" not in text
+    # Past that, the reply reads for itself, gets the lagging node, and says it could not read: never "none".
+    bot.env.clock.advance(account_view.ACCOUNT_CACHE_MS + 1)
     text = await bot.ask(500, "/status")
     assert f"Position: {telegram.UNAVAILABLE_TEXT}" in text
     assert "Position: none" not in text

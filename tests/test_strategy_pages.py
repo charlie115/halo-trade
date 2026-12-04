@@ -171,7 +171,7 @@ async def test_the_result_card_replays_it_on_prices_after_it_went_up_against_its
     result = page["result"]
     end = b.clock() - b.clock() % HOUR
     # Newer than its first whole hour: the last 30 days, so a page just published already says something.
-    assert (result["window"], result["from_ms"], result["to_ms"]) == ("recent", end - 30 * DAY, end)
+    assert (result["window"], result["from_ms"], result["to_ms"], result["recent_because"]) == ("recent", end - 30 * DAY, end, "new")
     assert (result["base_kind"], result["base_name"], result["base_path"]) == ("preset", "Trend as designed", None)
     assert set(result["this"]) == set(result["base"]) == {"net_pct", "hold_btc_pct", "trades", "wins", "max_drawdown_pct"}
     assert result["this"]["hold_btc_pct"] == result["base"]["hold_btc_pct"]  # the same prices
@@ -191,6 +191,29 @@ async def test_the_result_card_replays_it_on_prices_after_it_went_up_against_its
     retired_at = b.clock()
     b.clock.advance(2 * DAY)
     assert (await about(b, sid)).json()["result"]["to_ms"] == retired_at - retired_at % HOUR
+
+async def test_with_no_trade_on_either_side_since_it_was_published_the_card_shows_the_last_30_days(b, monkeypatch):
+    wallet, session = await signed_in(b)
+    sid = (await publish(b, wallet, session, tighter(stop_atr=1.5))).json()["id"]
+    page = (await about(b, sid)).json()
+    b.clock.advance(3 * DAY)
+    end = b.clock() - b.clock() % HOUR
+    first = -(-page["published_ms"] // 900_000) * 900_000
+    real = strategy_pages.replay
+
+    async def quiet_since(request, ctx, preset, tuning, **kwargs):
+        answer = await real(request, ctx, preset, tuning, **kwargs)
+        if kwargs["start"] == first:  # nothing traded since it was published, on either side
+            answer = {**answer, "summary": {**answer["summary"], "trades": 0}}
+        return answer
+
+    monkeypatch.setattr(strategy_pages, "replay", quiet_since)
+    result = (await about(b, sid)).json()["result"]
+    # Two strategies that have not traded say nothing about the change: the last 30 days instead, and why.
+    assert (result["window"], result["recent_because"], result["since_from_ms"]) == ("recent", "quiet", first)
+    assert (result["from_ms"], result["to_ms"]) == (end - 30 * DAY, end)
+    assert result["this"]["trades"] > 0 and result["lines"]["hold"][0] == [end - 30 * DAY, 100.0]
+
 
 async def test_a_strategy_names_the_one_it_was_made_from(b):
     wallet, session = await signed_in(b)
@@ -337,3 +360,31 @@ async def test_the_tree_replays_only_the_newest(b, monkeypatch):
     b.clock.advance(2 * DAY)
     nodes = {node["id"]: node for node in (await b.client.get("/strategies/tree.json")).json()["nodes"]}
     assert nodes[new]["since"] is not None and nodes[old]["since"] is None
+
+
+async def test_a_link_to_a_strategy_previews_its_name_what_it_changed_and_one_card(b):
+    wallet, session = await signed_in(b)
+    parent = (await publish(b, wallet, session, tighter(stop_atr=1.5), name="Parent & Co", description='Out "sooner".')).json()["id"]
+    child = (await publish(b, wallet, session, tighter(stop_atr=1.5, direction="short"), name="Child", parent=parent)).json()["id"]
+    page = await b.client.get(f"/strategies/{child}")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    body = page.text
+    base = b.ctx.settings.public_base_url.rstrip("/")
+    assert body.count("<title>") == 1 and "<title>Child, made from Parent &amp; Co</title>" in body
+    assert '<meta property="og:title" content="Child, made from Parent &amp; Co">' in body
+    assert '<meta property="og:description" content="Changed from Parent &amp; Co: Direction Long and short → Short only. Replay it against the original on the same prices.">' in body
+    assert f'<meta property="og:url" content="{base}/strategies/{child}">' in body
+    assert f'<meta property="og:image" content="{base}/share/card.png">' in body
+    assert page.headers["content-security-policy"] == (await b.client.get("/")).headers["content-security-policy"]
+    # Made from a preset, with its author's own line, quoted safely.
+    first = (await b.client.get(f"/strategies/{parent}")).text
+    assert "Changed from Trend: Stop-loss" in first and "Out &quot;sooner&quot;." in first
+    # No strategy, or one taken down: the plain page, which names nothing.
+    for missing in ("0123456789abcdef", "not-an-id"):
+        plain = (await b.client.get(f"/strategies/{missing}")).text
+        assert "<title>HaloTrade strategies</title>" in plain and "og:title" not in plain
+    listing = (await b.client.get("/strategies")).text
+    assert "<title>HaloTrade strategies</title>" in listing and 'og:url" content="' + base + '/strategies"' in listing
+    card = await b.client.get("/share/card.png")
+    assert card.status_code == 200 and card.headers["content-type"] == "image/png" and card.content[:8] == b"\x89PNG\r\n\x1a\n"
+

@@ -16,7 +16,13 @@
     "@injectivelabs/sdk-ts": "1.20.66",
     "@injectivelabs/ts-types": "1.20.66",
     "@injectivelabs/utils": "1.20.66",
-    "lightweight-charts": "5.2.1"
+    "@reown/appkit": "1.8.19",
+    "@reown/appkit-adapter-wagmi": "1.8.19",
+    "@wagmi/connectors": "5.11.2",
+    "@wagmi/core": "2.21.2",
+    "lightweight-charts": "5.2.1",
+    "viem": "2.48.11",
+    "wagmi": "2.19.5"
   },
   "devDependencies": {
     "@metamask/eth-sig-util": "9.0.0",
@@ -24,5 +30,21 @@
     "@spruceid/siwe-parser": "2.1.2",
     "esbuild": "0.28.2",
     "ethers": "6.17.0"
+  },
+  "comment:overrides": "One copy of @reown/appkit, as HaloArena pins it. @walletconnect/ethereum-provider asks for an older @reown/appkit, which installs a second set of controllers: the modal then opens in one and is drawn from the other, and nothing shows.",
+  "overrides": {
+    "@reown/appkit": "$@reown/appkit",
+    "@reown/appkit-adapter-wagmi": {
+      ".": "$@reown/appkit-adapter-wagmi",
+      "@wagmi/connectors": "5.11.2"
+    },
+    "@reown/appkit-common": "1.8.19",
+    "@reown/appkit-controllers": "1.8.19",
+    "@reown/appkit-pay": "1.8.19",
+    "@reown/appkit-polyfills": "1.8.19",
+    "@reown/appkit-scaffold-ui": "1.8.19",
+    "@reown/appkit-ui": "1.8.19",
+    "@reown/appkit-utils": "1.8.19",
+    "@reown/appkit-wallet": "1.8.19"
   }
 }

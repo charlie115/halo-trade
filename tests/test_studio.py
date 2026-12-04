@@ -172,3 +172,54 @@ async def test_steps_that_run_out_end_on_the_draft(b, model):
     body = (await ask(b, wallet, session, "short")).json()
     assert body["changed"] is True and body["reply"] == studio.FALLBACK_CHANGED
     assert not model.steps
+
+
+# ---------------------------------------------------------------- a visitor with no wallet
+async def try_it(b: Bench, text: str, *, preset: str = "trend", tuning: dict | None = None):
+    body = {"text": text, "preset": preset, "tuning": tuning if tuning is not None else tunings.defaults(preset, SETTINGS), "history": []}
+    return await b.client.post("/strategies/studio/try", json=body)
+
+
+async def test_a_visitor_with_no_wallet_changes_a_rule_before_any_signature(b, model):
+    model.call("propose_rules", changes=[{"field": "direction", "value": "short"}]).say("Shorts only now.")
+    answer = (await try_it(b, "only short")).json()
+    assert answer["ok"] and answer["changed"] and answer["tuning"]["direction"] == "short"
+    assert answer["reply"] == "Shorts only now." and answer["left_today"] == studio.GUEST_DAILY_PER_CLIENT - 1
+    # The address is counted only as a hash, beside the count of every visitor together.
+    keys = {row["eth_address"] for row in b.ctx.db.execute("SELECT eth_address FROM studio_usage")}
+    assert keys == {studio.GUESTS_KEY, next(key for key in keys if key.startswith("guest:"))}
+    assert all(len(key) in (len(studio.GUESTS_KEY), 6 + 24) for key in keys)
+    assert (await try_it(b, "hi", tuning={"stop_atr": 1.7})).json()["code"] == "BAD_TUNING"
+
+
+async def test_past_a_visitors_few_messages_a_wallet_goes_on(b, model, monkeypatch):
+    monkeypatch.setattr(studio, "GUEST_DAILY_PER_CLIENT", 2)
+    model.say("One.").say("Two.").say("Signed in.")
+    assert (await try_it(b, "one")).json()["left_today"] == 1
+    assert (await try_it(b, "two")).json()["left_today"] == 0
+    refused = await try_it(b, "three")
+    assert refused.status_code == 429 and refused.json()["code"] == "STUDIO_SIGN_IN"
+    wallet, session = await signed_in(b)
+    assert (await ask(b, wallet, session, "three")).json()["reply"] == "Signed in."  # a wallet's own messages
+
+
+async def test_every_visitor_together_has_a_daily_cap_and_zero_means_sign_in(b, model):
+    b.ctx.settings = Settings(network="testnet", studio_guest_daily=1)
+    model.say("One.")
+    assert (await try_it(b, "one")).status_code == 200
+    assert (await try_it(b, "two")).json()["code"] == "STUDIO_SIGN_IN"
+    b.ctx.settings = Settings(network="testnet", studio_guest_daily=0)
+    b.clock.advance(studio.DAY_MS)
+    assert (await try_it(b, "a new day")).json()["code"] == "STUDIO_SIGN_IN"
+    assert len(model.seen) == 1
+
+
+async def test_a_visitor_sends_few_a_minute(b, model, monkeypatch):
+    monkeypatch.setattr(studio, "GUEST_PER_MIN", 1)
+    model.say("One.").say("Two.")
+    assert (await try_it(b, "one")).status_code == 200
+    limited = await try_it(b, "two")
+    assert limited.status_code == 429 and limited.json()["code"] == "RATE_LIMITED"
+    b.clock.advance(61_000)
+    assert (await try_it(b, "two")).status_code == 200
+

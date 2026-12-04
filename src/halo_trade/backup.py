@@ -3,7 +3,8 @@ checked before they are kept. Runs as its own small service (`app-backup` in com
 
 The copy uses SQLite's online backup from a read-only connection: it sees one consistent moment, and
 it never blocks the server's writes or changes the server's file. A copy is kept only when SQLite
-finds it whole (`integrity_check`). `last.json` names the newest copy; the server reads it and raises
+finds it whole (`integrity_check`), and it is kept gzipped (the receipts and snapshots in it are JSON,
+which packs several times smaller). `last.json` names the newest copy; the server reads it and raises
 `app_backup_stale` when it gets old (watcher.py). The grantee key is not copied: it is a secret and
 has its own handling (RUNBOOK section 4). Restoring, and what a restore loses: RUNBOOK section 9l.
 
@@ -13,8 +14,10 @@ has its own handling (RUNBOOK section 4). Restoring, and what a restore loses: R
 """
 from __future__ import annotations
 
+import gzip
 import json
 import logging
+import shutil
 import os
 import re
 import sqlite3
@@ -29,10 +32,10 @@ logger = logging.getLogger(__name__)
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
 LAST = "last.json"
-NAME = re.compile(r"^halo-(\d{8}T\d{4}Z)\.sqlite$")
+NAME = re.compile(r"^halo-(\d{8}T\d{4}Z)\.sqlite(\.gz)?$")  # .gz from 12-02; plain copies before it still count
 STAMP = "%Y%m%dT%H%MZ"
 COUNTED = ("users", "intents", "trades", "decision_receipts")  # in last.json, to see at a glance
-KEEP_HOURS = 48  # every copy this recent
+KEEP_HOURS = 24  # every copy this recent
 KEEP_DAYS = 14  # then the newest of each UTC day
 KEEP_WEEKS = 8  # then the newest of each ISO week
 
@@ -70,9 +73,11 @@ def run_once(db_path: str, backup_dir: str, now_ms: int) -> dict:
     if not source_path.is_file():  # read-only never creates it, but say so plainly
         raise BackupError(f"no database at {db_path}")
     folder = Path(backup_dir)
-    target = folder / f"halo-{_stamp(now_ms)}.sqlite"
-    partial = target.with_name(target.name + ".partial")
+    target = folder / f"halo-{_stamp(now_ms)}.sqlite.gz"
+    partial = folder / f"halo-{_stamp(now_ms)}.sqlite.partial"
+    packed = target.with_name(target.name + ".partial")
     partial.unlink(missing_ok=True)
+    packed.unlink(missing_ok=True)
     source = sqlite3.connect(source_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
     try:
         copy = sqlite3.connect(partial)
@@ -88,8 +93,17 @@ def run_once(db_path: str, backup_dir: str, now_ms: int) -> dict:
         raise
     finally:
         source.close()
-    os.replace(partial, target)
-    last = {"file": target.name, "bytes": target.stat().st_size, "finished_ms": now_ms, "rows": counts}
+    raw_bytes = partial.stat().st_size
+    try:
+        with partial.open("rb") as plain, gzip.open(packed, "wb", compresslevel=6) as squeezed:
+            shutil.copyfileobj(plain, squeezed, 1 << 20)
+    except BaseException:
+        packed.unlink(missing_ok=True)
+        raise
+    finally:
+        partial.unlink(missing_ok=True)
+    os.replace(packed, target)
+    last = {"file": target.name, "bytes": target.stat().st_size, "raw_bytes": raw_bytes, "finished_ms": now_ms, "rows": counts}
     _write_json(folder / LAST, last)
     removed = prune(backup_dir, now_ms)
     logger.info("backup kept: %s (%d bytes, %s)%s", target.name, last["bytes"], counts, f", pruned {len(removed)}" if removed else "")
@@ -141,15 +155,22 @@ def restore(db_path: str, backup_dir: str, name: str, now_ms: int) -> Path:
     if not NAME.match(name):
         raise BackupError(f"not a backup name: {name}")
     chosen = Path(backup_dir) / name
-    check = sqlite3.connect(chosen.resolve().as_uri() + "?mode=ro", uri=True)
-    try:
-        _check(check)
-    finally:
-        check.close()
     live = Path(db_path)
     aside = live.with_name(f"{live.stem}-before-restore-{_stamp(now_ms)}{live.suffix}")
     incoming = live.with_name(live.name + ".restoring")
-    incoming.write_bytes(chosen.read_bytes())
+    if name.endswith(".gz"):
+        with gzip.open(chosen, "rb") as squeezed, incoming.open("wb") as plain:
+            shutil.copyfileobj(squeezed, plain, 1 << 20)
+    else:
+        incoming.write_bytes(chosen.read_bytes())
+    check = sqlite3.connect(incoming.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        _check(check)  # the bytes that will be put back, after unpacking
+    except BaseException:
+        check.close()
+        incoming.unlink(missing_ok=True)
+        raise
+    check.close()
     for extra in ("", "-wal", "-shm"):
         current = Path(str(live) + extra)
         if current.exists():

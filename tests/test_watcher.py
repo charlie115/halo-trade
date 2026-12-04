@@ -11,7 +11,7 @@ from halo_trade.config import WINDOW_MS
 from halo_trade.contracts import ErrorCode as E, Outcome
 from halo_trade.limits import ApiError
 from halo_trade.txmachine import RETRY_WINDOW_MS
-from halo_trade.watcher import PURGE_AGE_MS, PURGE_INTERVAL_MS, SNAPSHOT_INTERVAL_MS
+from halo_trade.watcher import PURGE_AGE_MS, PURGE_INTERVAL_MS, SNAPSHOT_INTERVAL_MS, SNAPSHOT_UNCHANGED_MS, THIN_AGE_MS
 
 
 def manual(env):
@@ -259,14 +259,22 @@ async def test_mark_recovering_inside_grace_clears_breach_and_stop_is_replaced(e
 # ---------------------------------------------------------------------- equity and transfers
 
 
-async def test_equity_snapshot_written_and_throttled(env):
+async def test_equity_snapshot_written_when_it_moves_or_every_quarter_hour(env):
     user, _ = env.add_user()
+    count = lambda: env.ctx.db.execute("SELECT COUNT(*) FROM equity_snapshots").fetchone()[0]  # noqa: E731
     await env.tick()
     await env.tick()
-    assert env.ctx.db.execute("SELECT COUNT(*) FROM equity_snapshots").fetchone()[0] == 1
+    assert count() == 1
     env.clock.advance(SNAPSHOT_INTERVAL_MS)
     await env.tick()
-    assert env.ctx.db.execute("SELECT COUNT(*) FROM equity_snapshots").fetchone()[0] == 2
+    assert count() == 1  # a minute on and nothing moved: no new row
+    env.chain.deposit(user.subaccount_id, D("5"))
+    env.clock.advance(SNAPSHOT_INTERVAL_MS)
+    await env.tick()
+    assert count() == 2  # it moved
+    env.clock.advance(SNAPSHOT_UNCHANGED_MS)
+    await env.tick()
+    assert count() == 3  # unchanged, but a quarter of an hour on
 
 
 async def test_deposit_while_flat_rebases_risk_state(env):
@@ -610,3 +618,116 @@ async def test_purge_leaves_a_protected_position_and_its_history_alone(env):
     assert env.intent(user)["stage"] == "protected"
     assert env.position(user) is not None and len(env.stop_orders(user)) == 1
     assert env.ctx.db.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] > 0
+
+
+# ---------------------------------------------------------------- reads for many wallets
+from halo_trade import account_view  # noqa: E402
+from halo_trade.chain.base import positions_may_be_shared  # noqa: E402
+from halo_trade.watcher import GRANT_CHECK_INTERVAL_MS, GRANT_CHECK_QUIET_MS  # noqa: E402
+
+
+def noting_reads(env):
+    """Each account read the chain gets: whose, and whether it could take the shared position."""
+    seen = []
+    real = env.chain.account
+
+    async def account(granter, subaccount_id):
+        seen.append((subaccount_id, positions_may_be_shared()))
+        return await real(granter, subaccount_id)
+
+    env.chain.account = account
+    return seen
+
+
+def noting_grant_checks(env):
+    seen = []
+    real = env.chain.check_grant
+
+    async def check_grant(granter, subaccount_id):
+        seen.append(subaccount_id)
+        return await real(granter, subaccount_id)
+
+    env.chain.check_grant = check_grant
+    return seen
+
+
+async def test_only_a_wallet_with_nothing_open_reads_its_position_from_the_shared_read(env):
+    holding = await enter_protected(env)
+    quiet, _ = env.add_user()
+    seen = noting_reads(env)
+    env.clock.advance(120_000)  # past the quiet wallet's minute
+    await env.tick()
+    shared = dict(seen)
+    assert shared[holding.subaccount_id] is False and shared[quiet.subaccount_id] is True
+
+
+async def test_a_quiet_wallets_grant_is_checked_every_five_minutes_and_a_busy_ones_every_minute(env):
+    holding = await enter_protected(env)
+    quiet, _ = env.add_user()
+    await env.tick()
+    checked = noting_grant_checks(env)
+    for _ in range(GRANT_CHECK_QUIET_MS // GRANT_CHECK_INTERVAL_MS):
+        env.clock.advance(GRANT_CHECK_INTERVAL_MS)
+        await env.tick()
+    assert checked.count(holding.subaccount_id) == GRANT_CHECK_QUIET_MS // GRANT_CHECK_INTERVAL_MS
+    assert checked.count(quiet.subaccount_id) == 1
+
+
+async def test_the_page_shows_the_watchers_fresh_read_instead_of_reading_again(env):
+    user = await enter_protected(env)
+    await env.tick()
+    seen = noting_reads(env)
+    shown = await account_view.read_account(env.svc, user)
+    assert shown is not None and shown.position is not None and seen == []
+    env.clock.advance(account_view.ACCOUNT_CACHE_MS + 1)
+    account_view.forget_account(env.svc, user.id)
+    await account_view.read_account(env.svc, user)
+    assert len(seen) == 1  # older than the cache allows: the page reads for itself
+
+
+
+async def test_old_skipped_checks_lose_their_numbers_and_keep_their_receipts(env):
+    user, _ = env.add_user()
+    db = env.ctx.db
+
+    def decision(outcome, age_ms):
+        cursor = db.execute(
+            "INSERT INTO agent_decisions (user_id, window_id, preset, outcome, snapshot, created_ms) VALUES (?,?,?,?,?,?)",
+            (user.id, 1, "trend", outcome, '{"seen":{"mark":"1"}}', env.clock() - age_ms),
+        )
+        return cursor.lastrowid
+
+    old_skip, old_hold, new_skip = decision("skipped", THIN_AGE_MS + 1), decision("hold", THIN_AGE_MS + 1), decision("skipped", 1000)
+    env.clock.advance(PURGE_INTERVAL_MS + 1)
+    await env.tick()
+    snapshot = lambda row: db.execute("SELECT snapshot FROM agent_decisions WHERE id=?", (row,)).fetchone()[0]  # noqa: E731
+    assert snapshot(old_skip) is None
+    assert snapshot(old_hold) is not None and snapshot(new_skip) is not None  # only skipped, only old
+    assert db.execute("SELECT COUNT(*) FROM agent_decisions").fetchone()[0] == 3  # no row is removed
+
+
+async def test_a_chain_stream_down_for_ten_minutes_is_reported_hourly(env):
+    from halo_trade.watcher import STREAM_DOWN_ALERT_MS
+
+    env.add_user()
+    status = {"wanted": 1, "watching": 0, "height": None, "quiet_ms": None, "healthy": False, "reconnects": 3}
+    env.chain.stream_status = lambda: status
+    count = lambda: env.ctx.db.execute("SELECT COUNT(*) FROM alerts WHERE kind='chain_stream_down'").fetchone()[0]  # noqa: E731
+    await env.tick()
+    env.clock.advance(STREAM_DOWN_ALERT_MS - 1)
+    await env.tick()
+    assert count() == 0
+    env.clock.advance(2)
+    await env.tick()
+    await env.tick()
+    assert count() == 1  # once an hour while it lasts
+    status.update(healthy=True)
+    await env.tick()
+    status.update(healthy=False)
+    env.clock.advance(STREAM_DOWN_ALERT_MS - 1)
+    await env.tick()
+    assert count() == 1  # down again, but not yet for ten minutes
+    env.chain.stream_status = lambda: {**status, "wanted": 0}  # nothing to watch is not down
+    env.clock.advance(STREAM_DOWN_ALERT_MS * 2)
+    await env.tick()
+    assert count() == 1

@@ -55,10 +55,10 @@ from .chain.base import Account as ChainAccount, ChainUnavailable, OrderKind, Po
 from .chain.shared import SharedValue
 from .context import AppContext
 from .contracts import CloseIn, ErrorCode
-from .limits import ApiError, is_transfer, rejected
+from .limits import MARKET_MAX_AGE_MS, ApiError, is_transfer, rejected
 from .live import LiveClosed, LiveHub, Viewer, candle_row, default_upstreams
 from .service import TERMINAL_STAGES, Service, User, _live_order, window_of
-from .startup import parse_trusted_proxies, site_host
+from .startup import parse_allowed_wallets, parse_trusted_proxies, site_host
 from .strategies import PRESET_EXITS, PRESETS
 
 logger = logging.getLogger(__name__)
@@ -112,7 +112,7 @@ CLOSE_TRY_LATER = 1013  # over the per-client or the total limit of open sockets
 CLOSE_GOING_AWAY = 1001  # the server is shutting down
 AGENT_LESSONS = 5
 UNCLAIMED_SLOT_MS = 24 * 3600 * 1000  # a wallet that never started its agent holds a slot this long
-ACTIONS = ("onboard", "pause", "resume", "revoke", "telegram")
+ACTIONS = ("onboard", "pause", "resume", "revoke", "telegram", "rounds")
 # Fills users.token_hash: the agent API stays in the code but no route issues a token. Lookups
 # compare against 64-hex sha256 digests, which can never equal a value with this prefix.
 PENDING_TOKEN_PREFIX = "pending:"
@@ -124,7 +124,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 _ETH_RE = re.compile(r"0x[0-9a-fA-F]{40}")
 _SIG_RE = re.compile(r"0x[0-9a-fA-F]{130}")
 
-Action = Literal["onboard", "pause", "resume", "revoke", "telegram"]
+Action = Literal["onboard", "pause", "resume", "revoke", "telegram", "rounds"]
 
 _GRANT_PERMITS = {
     "/injective.exchange.v2.MsgCreateDerivativeMarketOrder": "Place market, stop and take-profit orders",
@@ -151,6 +151,12 @@ _ACTION_TEXT = {
     "telegram": (
         "Connect a Telegram chat to the halo-trade AI agent for this wallet on Injective {network}. That chat can see this "
         "wallet's agent, stop it and close its position. It costs no gas. Only sign this on this site."
+    ),
+    # Hourly rounds (rounds.py): the size and stop are the server's, stated here so the owner signs them.
+    "rounds": (
+        "Join the halo-trade hourly rounds for this wallet on Injective {network}. Each time you pick long or short, "
+        "the server opens a {market} position of {size} times your balance with a stop {stop} away and closes it at "
+        "minute 50 of the hour. It cannot withdraw. You can lose your whole deposit. It costs no gas. Only sign this on this site."
     ),
 }
 
@@ -289,6 +295,18 @@ def eth_to_inj(eth_address: str) -> str:
     return bech32.bech32_encode("inj", words)
 
 
+@functools.lru_cache(maxsize=4)
+def _invited_set(allowed_wallets: str) -> frozenset[str]:
+    return frozenset(eth_to_inj(wallet) for wallet in parse_allowed_wallets(allowed_wallets))
+
+
+def invited(ctx: AppContext, inj: str) -> bool:
+    """Whether this wallet may join and start an agent (HALO_ALLOWED_WALLETS). Stopping, closing and
+    revoking never ask: a wallet taken off the list keeps every way out."""
+    allowed = _invited_set(ctx.settings.allowed_wallets)
+    return not allowed or inj in allowed
+
+
 def subaccount_id(eth_address: str) -> str:
     """The dedicated trading subaccount, always nonce 1, never the default subaccount."""
     return f"0x{eth_address[2:].lower()}{SUBACCOUNT_NONCE:024x}"
@@ -389,7 +407,8 @@ def proof_message(
     if preset:
         chosen = tunings.summary(preset, tuning or tunings.defaults(preset, ctx.settings))
     statement = _ACTION_TEXT[action].format(
-        network=ctx.settings.network, preset=PRESETS[preset].name if preset else "", market=ctx.settings.market_ticker, settings=chosen
+        network=ctx.settings.network, preset=PRESETS[preset].name if preset else "", market=ctx.settings.market_ticker, settings=chosen,
+        size=rounds_size_text(ctx.settings), stop=rounds_stop_text(ctx.settings),
     )
     return (
         f"{site_host(base_url)} wants you to sign in with your Ethereum account:\n"
@@ -403,6 +422,15 @@ def proof_message(
         f"Expiration Time: {_iso(expires_ms)}\n"
         f"Request ID: {action}"
     )
+
+
+def rounds_size_text(settings: Any) -> str:
+    """The round's multiple of the balance as signed: never above the leverage cap."""
+    return format(min(settings.rounds_size_mult, settings.risk.max_leverage).normalize(), "f")
+
+
+def rounds_stop_text(settings: Any) -> str:
+    return format((settings.rounds_stop_pct * 100).normalize(), "f") + "%"
 
 
 def _recovered(message: str, signature: str) -> Optional[str]:
@@ -425,13 +453,13 @@ async def _write_tx(ctx: AppContext):
 
 
 def _slots_used(ctx: AppContext, db: Any, now: int, exclude_user: Optional[int] = None) -> int:
-    """Slots actually held: a wallet that started its agent and still shows the minimum deposit, or
-    one that finished `/onboard/complete` less than 24 h ago. Dust cannot sit on a slot for long."""
+    """Slots actually held: a wallet that started its agent or joined the hourly rounds and still shows
+    the minimum deposit, or one that finished `/onboard/complete` less than 24 h ago. Dust cannot sit on a slot for long."""
     floor = ctx.settings.risk.min_deposit_usd
     cutoff = now - UNCLAIMED_SLOT_MS
     used = 0
     for row in db.execute(
-        "SELECT u.created_ms, s.user_id IS NOT NULL AS started, "
+        "SELECT u.created_ms, (s.user_id IS NOT NULL OR EXISTS (SELECT 1 FROM round_members m WHERE m.user_id=u.id AND m.left_ms IS NULL)) AS started, "
         "(SELECT equity FROM equity_snapshots e WHERE e.user_id=u.id ORDER BY ts_ms DESC LIMIT 1) AS equity "
         "FROM users u LEFT JOIN strategies s ON s.user_id=u.id WHERE u.status IN ('active','paused') AND u.id IS NOT ?",
         (exclude_user,),
@@ -490,6 +518,35 @@ def _pending_token_hash() -> str:
     return PENDING_TOKEN_PREFIX + secrets.token_hex(32)
 
 
+@router.get("/onboard/market-readiness")
+@_denied
+async def market_readiness(request: Request) -> dict[str, Any]:
+    """Public order-book context only. An individual order still passes every entry check."""
+    ctx = _ctx(request)
+    _network(ctx)
+    state = request.app.state
+    if not hasattr(state, "readiness_cache"):
+        state.readiness_cache = SharedValue(10_000, ctx.clock)
+
+    async def read() -> tuple[str, int]:
+        try:
+            async with asyncio.timeout(5):
+                market, book = await asyncio.gather(ctx.chain.market(), ctx.chain.snapshot())
+        except (TimeoutError, ChainUnavailable):
+            return "unknown", 0
+        if book.mark_price <= 0:
+            return "unknown", 0
+        depth = min(book.bid_depth_usd, book.ask_depth_usd)
+        thin = depth <= 0 or depth < market.min_notional
+        return ("thin" if thin else "two_sided"), book.as_of_ms
+
+    status, at = await state.readiness_cache.get(read)
+    remaining = MARKET_MAX_AGE_MS - (ctx.clock() - at)
+    if not at or not 0 < remaining <= MARKET_MAX_AGE_MS:
+        status, remaining = "unknown", 0
+    return {"ok": True, "book": status, "valid_for_ms": remaining}
+
+
 @router.get("/onboard/config")
 @_denied
 async def onboard_config(request: Request) -> dict[str, Any]:
@@ -516,6 +573,9 @@ async def onboard_config(request: Request) -> dict[str, Any]:
         "public_host": site_host(ctx.settings.public_base_url),
         "min_deposit_usd": str(ctx.settings.risk.min_deposit_usd),
         "max_deposit_usd": str(ctx.settings.risk.max_deposit_usd),
+        "invite_only": bool(ctx.settings.allowed_wallets.strip()),
+        # Who pays the fee of the owner's own transactions (gas.py): the grantee, or None when the owner's INJ does.
+        "fee_payer": grantee if ctx.settings.pay_user_gas else None,
         "max_users": ctx.settings.max_users,
         "slots_left": max(0, ctx.settings.max_users - used),
         "presets": [
@@ -538,6 +598,17 @@ async def onboard_config(request: Request) -> dict[str, Any]:
         "telegram_bot": ctx.settings.telegram_bot_username if ctx.settings.telegram_configured else None,
         # The chat acts at once and unsigned (HALO_CHAT_ACTS): the page says so and refreshes after it.
         "chat_acts": ctx.settings.chat_acts,
+        # USDC can be brought from another chain in the deposit step (bridge.py).
+        "bridge": ctx.settings.bridge_on,
+        # A wallet app can be connected through Reown's AppKit: the project's public id, or None.
+        "reown_project_id": ctx.settings.reown_project_id or None,
+        # Hourly rounds (rounds.py): whether they run, and the size and stop the join signature states.
+        "rounds": {
+            "on": ctx.settings.rounds_on,
+            "size_mult": rounds_size_text(ctx.settings),
+            "stop_pct": str(ctx.settings.rounds_stop_pct),
+            "daily_loss": str(ctx.settings.rounds_daily_loss),
+        },
     }
 
 
@@ -574,6 +645,8 @@ async def onboard_start(request: Request, body: StartIn) -> dict[str, Any]:
     eth = body.eth_address
     inj = eth_to_inj(eth)
     known = _user_status(ctx.db, inj) is not None
+    if not invited(ctx, inj) and (body.action in ("resume", "rounds") or (body.action == "onboard" and not known)):
+        raise _Deny(403, "NOT_INVITED")
     if not known and not _limiter(request, "start_rate_limiter", START_PER_MIN).allow(_client_key(request, ctx), now):
         raise rejected(ErrorCode.RATE_LIMITED, limit=f"per_min={START_PER_MIN}")
     async with _write_tx(ctx) as db:
@@ -632,9 +705,24 @@ def _check_signature(
         raise _Deny(401, "BAD_SIGNATURE")
 
 
+class VerifyIn(ProofIn):
+    # The wallet app the page signed in with, as it says of itself: "metamask-extension", "trust-app",
+    # "bitget-extension" and the like, or a wallet's own name through AppKit. Kept as a record only
+    # (`wallet_apps`).
+    wallet_app: Optional[str] = Field(default=None, max_length=40)
+
+    @field_validator("wallet_app")
+    @classmethod
+    def _app(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = re.sub(r"[^a-z0-9 ._-]", "", value.strip().lower())[:40]
+        return cleaned or None
+
+
 @router.post("/onboard/verify")
 @_denied
-async def onboard_verify(request: Request, body: ProofIn) -> JSONResponse:
+async def onboard_verify(request: Request, body: VerifyIn) -> JSONResponse:
     ctx = _ctx(request)
     _network(ctx)
     now = ctx.clock()
@@ -643,6 +731,8 @@ async def onboard_verify(request: Request, body: ProofIn) -> JSONResponse:
     async with _write_tx(ctx) as db:
         _check_signature(ctx, "onboard", eth, inj, body.signature, now)
         status = _user_status(db, inj)
+        if status is None and not invited(ctx, inj):
+            raise _Deny(403, "NOT_INVITED")
         db.execute("DELETE FROM onboard_sessions WHERE expires_ms<=?", (now,))
         if status is None:
             live = db.execute("SELECT COUNT(*) FROM onboard_sessions").fetchone()[0]
@@ -656,6 +746,12 @@ async def onboard_verify(request: Request, body: ProofIn) -> JSONResponse:
             "ON CONFLICT(inj_address) DO UPDATE SET session_hash=excluded.session_hash, expires_ms=excluded.expires_ms",
             (inj, _sha256(session), expires_ms),
         )
+        if body.wallet_app:
+            db.execute(
+                "INSERT INTO wallet_apps(inj_address,app,first_ms,last_ms) VALUES(?,?,?,?) "
+                "ON CONFLICT(inj_address,app) DO UPDATE SET last_ms=excluded.last_ms, sign_ins=sign_ins+1",
+                (inj, body.wallet_app, now, now),
+            )
     return JSONResponse(
         {
             "ok": True,
@@ -768,6 +864,8 @@ async def onboard_complete(request: Request, body: SessionIn) -> JSONResponse:
     existing = prior["status"] if prior is not None else None
     lapsed = prior is not None and existing != "revoked" and not prior["started"] and prior["created_ms"] <= now - UNCLAIMED_SLOT_MS
     account = None
+    if existing in (None, "revoked") and not invited(ctx, inj):
+        raise _Deny(403, "NOT_INVITED")
     if existing in (None, "revoked") or lapsed:
         # A new wallet, a returning wallet that revoked, or one that never started within 24 h:
         # all must prove grant and deposit again.
@@ -866,6 +964,8 @@ async def _status_change(
             # The token stops matching regardless of what checks the agent API performs.
             # The record goes private with the access: a wallet that has left can no longer turn it off itself.
             db.execute("UPDATE users SET status='revoked', token_hash=?, record_public_ms=NULL WHERE id=?", ("revoked:" + secrets.token_hex(32), user_id))
+            db.execute("UPDATE round_members SET left_ms=? WHERE user_id=? AND left_ms IS NULL", (now, user_id))
+            db.execute("UPDATE round_picks SET status='missed', code='LEFT' WHERE user_id=? AND status='queued'", (user_id,))
             db.execute("DELETE FROM strategies WHERE user_id=?", (user_id,))
             release_telegram_link(db, user_id, now)
             # The agent's memory goes with the wallet's access. Disconnecting Telegram alone keeps it.
@@ -938,6 +1038,8 @@ async def _start_run(ctx: AppContext, inj: str, sub: str, preset: str, chosen: O
     prior = _wallet(ctx.db, inj)
     if prior is None:
         raise _Deny(404, "USER_NOT_FOUND")
+    if not invited(ctx, inj):
+        raise _Deny(403, "NOT_INVITED")
     grant = await ctx.chain.check_grant(inj, sub)
     if not grant.ok:
         raise _Deny(403, "GRANT_MISSING", missing=list(grant.missing))
@@ -964,6 +1066,8 @@ async def _start_run(ctx: AppContext, inj: str, sub: str, preset: str, chosen: O
                 return {"ok": True, "status": "active", "changed": False}
         if wallet["status"] not in ("active", "paused"):
             raise _Deny(409, "BAD_STATE", limit=f"status={wallet['status']}")
+        if db.execute("SELECT 1 FROM round_members WHERE user_id=? AND left_ms IS NULL", (wallet["id"],)).fetchone():
+            raise _Deny(409, "IN_ROUNDS")  # the agent and the rounds never trade one wallet: leave the rounds first
         if _slots_used(ctx, db, now, exclude_user=wallet["id"]) >= ctx.settings.max_users:
             raise _Deny(409, "USERS_FULL", limit=f"MAX_USERS={ctx.settings.max_users}")
         db.execute(
@@ -1402,7 +1506,8 @@ async def onboard_chat(request: Request, body: ChatIn) -> JSONResponse:
     engine = plugin.engine()
     if engine is None:
         raise _Deny(409, "AGENT_UNAVAILABLE")
-    return JSONResponse({"ok": True, **await engine.chat(_service(request), user, body.text)}, headers=NO_STORE)
+    # Where funds can be brought in from another chain, the chat may hand the page a transfer for the wallet to sign.
+    return JSONResponse({"ok": True, **await engine.chat(_service(request), user, body.text, bring=getattr(request.app.state, "bridge", None))}, headers=NO_STORE)
 
 
 @router.post("/onboard/chat/history")
@@ -1788,15 +1893,46 @@ async def onboard_backtest(request: Request, body: BacktestIn) -> JSONResponse:
 LIVE2D_SCRIPT = " 'wasm-unsafe-eval'"
 
 
+# What Reown's AppKit reaches when a wallet app is connected through it (reown.js), and nothing wider:
+# the relay the wallet and the page talk through, Reown's node for reads on the chains named there,
+# its list of wallets with their icons (fetched, then shown from memory), where AppKit posts that it
+# started and that a wallet connected, its typeface, and the frame its Verify service uses to tell
+# the wallet which site is asking. Named only when a project is set.
+REOWN_CONNECT = ("wss://relay.walletconnect.org", "https://rpc.walletconnect.org", "https://api.web3modal.org", "https://pulse.walletconnect.org")
+REOWN_IMG = ("blob:",)
+REOWN_FONT = ("https://fonts.reown.com",)
+REOWN_FRAME = ("https://verify.walletconnect.org",)
+# AppKit writes five <style> elements into the page, always with the same text for the version pinned
+# in web/package.json and the theme set in reown.js: its typeface, two empty placeholders, its colour
+# and size tokens (one text in the dark theme, another in the light), and the scroll lock while its
+# window is open. Those exact texts are allowed by their hashes, and no other inline <style> is. Its
+# components also set style attributes with computed values, which no hash can name, so attributes
+# are allowed inline: an attribute styles its own element and can select nothing else. The browser
+# test opens the window in both themes and fails if a style is refused, which is how a new AppKit
+# version or theme shows up here before it shows up broken.
+REOWN_STYLE_HASHES = (
+    "'sha256-bQfdwsK3zdAEZbCTz35ifiyJeFnpY5Gup4Y2zFPCnsI='",  # @font-face
+    "'sha256-Fwu92nzJ+hitaqpvz0u5eQrTZYgEXT1SukSiwTuN2ZY='",  # :root {} placeholders
+    "'sha256-Q1ReVKQ9ne0kLmznNdaXDK2qv7TT5Ke6TjTR4qUvhj8='",  # tokens, dark
+    "'sha256-mjM0Hs1h8iFW+RAwl9wHlFIX/1blMrzHBZ4GoEEwYUU='",  # tokens, light
+    "'sha256-EcLjTgdRPMY6iQ2BT27eCABOJbDaRUhv0XzXtcsDtdI='",  # body scroll lock
+)
+
+
 def _security_headers(ctx: AppContext) -> dict[str, str]:
     info = NETWORKS.get(ctx.settings.network, NETWORKS["testnet"])
     # The live stream's own origin too: older browsers do not count ws:// or wss:// as 'self'.
     live_origin = _origin(ctx.settings.public_base_url, websocket=True)
-    connect = " ".join(("'self'", *((live_origin,) if live_origin else ()), *info["connect_hosts"]))
+    reown = bool(ctx.settings.reown_project_id)
+    connect = " ".join(("'self'", *((live_origin,) if live_origin else ()), *info["connect_hosts"], *(REOWN_CONNECT if reown else ())))
+    img = " ".join(("'self'", "data:", *(REOWN_IMG if reown else ())))
+    font = " ".join(("'self'", *(REOWN_FONT if reown else ())))
+    frame = f"frame-src {' '.join(REOWN_FRAME)}; " if reown else ""
+    styles = f"style-src-elem 'self' {' '.join(REOWN_STYLE_HASHES)}; style-src-attr 'unsafe-inline'; " if reown else ""
     headers = {
         "Content-Security-Policy": (
-            f"default-src 'self'; script-src 'self'{LIVE2D_SCRIPT if ctx.settings.live2d_vendor_dir else ''}; style-src 'self'; img-src 'self' data:; "
-            "font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+            f"default-src 'self'; script-src 'self'{LIVE2D_SCRIPT if ctx.settings.live2d_vendor_dir else ''}; style-src 'self'; {styles}img-src {img}; "
+            f"font-src {font}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; {frame}"
             f"form-action 'self'; connect-src {connect}"
         ),
         "X-Content-Type-Options": "nosniff",

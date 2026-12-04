@@ -172,6 +172,7 @@ class Service:
         self._user_locks: dict[int, asyncio.Lock] = {}
         self._last_taker_fee = Decimal(0)
         self._account_heights: dict[int, int] = {}  # newest account read seen per user
+        self._last_reads: dict[int, tuple[int, Account]] = {}  # per user: when, and the newest account read
 
     # ------------------------------------------------------------------ basic reads
     @property
@@ -290,9 +291,18 @@ class Service:
         if account.height < self._account_heights.get(user.id, 0):
             raise ChainUnavailable("account read older than one already seen")
         self._account_heights[user.id] = account.height
+        self._last_reads[user.id] = (self.ctx.clock(), account)
         if account.position is not None and self._kv_get(self._flat_key(user.id)) is not None:
             await self._kv_delete(self._flat_key(user.id))
         return account
+
+    def recent_account(self, user_id: int, max_age_ms: int) -> Optional[tuple[int, Account]]:
+        """(when, account): the newest account this service read for the wallet, if no older than
+        `max_age_ms`. What a page may show without a read of its own."""
+        held = self._last_reads.get(user_id)
+        if held is None or self.ctx.clock() - held[0] > max_age_ms:
+            return None
+        return held
 
     async def _position_gone(self, user: User, account: Account, own_tx: Optional[TxRow] = None) -> bool:
         """Whether a read of "no position" can be believed, since one lagging node must not end a
@@ -671,7 +681,7 @@ class Service:
             if isinstance(exc, EntryHalted):
                 code = exc.code
             else:
-                code = ErrorCode.INTERNAL if isinstance(exc, SignerBusy) else ErrorCode.MARKET_UNAVAILABLE
+                code = ErrorCode.SIGNER_BUSY if isinstance(exc, SignerBusy) else ErrorCode.MARKET_UNAVAILABLE
             await self._fail(intent_id, code)
             return self._submit_result(self.intent(intent_id))
         intent = await self.advance(intent_id, deadline)
@@ -765,6 +775,107 @@ class Service:
         if intent.stage == "rejected":
             return SubmitOut(outcome=Outcome.REJECTED, code=ErrorCode(intent.error_code) if intent.error_code else ErrorCode.INTERNAL, **base)
         return SubmitOut(outcome=Outcome.UNKNOWN, code=ErrorCode.OUTCOME_UNKNOWN, check_state_after_s=CHECK_STATE_AFTER_S, **base)
+
+    # ------------------------------------------------------------------ round entry
+    def round_sizing(self, side: Side, account: Account, mark: Decimal, market: MarketInfo) -> tuple[Decimal, Decimal]:
+        """(quantity, stop price) of a round entry: the balance times the round's multiple, never past
+        the operator's leverage cap, and a stop `rounds_stop_pct` away. The owner chooses neither."""
+        settings = self.ctx.settings
+        risk = settings.risk
+        multiple = min(settings.rounds_size_mult, risk.max_leverage)
+        base = min(account.equity, account.available)
+        quantity = sizing.round_quantity(max(Decimal(0), base) * risk.internal_cap * multiple / mark, market.quantity_tick)
+        stop = sizing.stop_price(side, mark, mark * settings.rounds_stop_pct, market.price_tick)
+        return quantity, stop
+
+    async def round_enter(self, user: User, side: str, round_id: int) -> Intent:
+        """Open a round's position for a wallet that picked `side`. The same entry, stop and close path
+        as the agent's, with the round's size and stop and `limits.ROUND_CHECKS`. Raises `ApiError` when
+        a check refuses it; otherwise returns the intent as far as it got (filled and protected, failed,
+        or still unknown, which the watcher carries on)."""
+        deadline = time.monotonic() + self.submit_budget_s
+        lock = self.user_lock(user.id)
+        if not await self._acquire(lock, deadline):
+            raise rejected(ErrorCode.SIGNER_BUSY)
+        try:
+            return await self._round_enter_locked(user, side, round_id, deadline)
+        finally:
+            lock.release()
+
+    async def _round_enter_locked(self, user: User, side: str, round_id: int, deadline: float) -> Intent:
+        user = self.user(user.id)  # the status now, not when the pick was taken
+        data = await self._gather(user, need_features=False)
+        quantity, stop = Decimal(0), Decimal(0)
+        if data.ok and data.snapshot is not None and data.account is not None and data.market is not None and side in ("long", "short"):
+            quantity, stop = self.round_sizing(Side(side), data.account, data.snapshot.mark_price, data.market)
+        inputs = replace(
+            self._make_inputs(user, data, None, side, Decimal(0), None, quantity, None, stop),
+            daily_loss_limit=self.ctx.settings.rounds_daily_loss,
+        )
+        rejection = limits.first_rejection(inputs, limits.ROUND_CHECKS)
+        if rejection is None and (data.snapshot is None or data.market is None or data.account is None):
+            rejection = limits.Rejection(ErrorCode.MARKET_UNAVAILABLE)
+        if rejection is not None:
+            await self._log_decision(user.id, data.window_id, "round", {"round": round_id, "side": side, "result": "rejected", "code": rejection.code.value, "limit": rejection.limit})
+            raise self._limit_rejection(rejection, data.window_id)
+        assert data.snapshot is not None and data.market is not None and data.account is not None
+        now = self.ctx.clock()
+        mark = data.snapshot.mark_price
+        ticket_id = f"round:{round_id}:{user.id}"
+        intent_id: Optional[int] = None
+        refused: Optional[limits.Rejection] = None
+        async with self.ctx.db_lock:
+            with transaction(self.conn) as conn:
+                # Read again inside the write: a stop or the kill switch may have come since the reads.
+                live = replace(inputs, kill_switch=self.kill_switch(), user_status=self.user(user.id).status)
+                refused = limits.check_kill_switch(live) or limits.check_round_status(live)
+                if refused is None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO tickets (id, user_id, window_id, observation_id, side, quantity, mark, stop_price, take_profit_price, stop_atr, take_profit_atr, reason, expires_ms, used_ms, created_ms) "
+                        "VALUES (?,?,?,'round',?,?,?,?,NULL,'0',NULL,?,?,?,?)",
+                        (ticket_id, user.id, data.window_id, side, str(quantity), str(mark), str(stop), f"round {round_id}", now, now, now),
+                    )
+                    try:
+                        cursor = conn.execute(
+                            "INSERT INTO intents (user_id, window_id, ticket_id, side, quantity, stop_price, take_profit_price, stage, equity_before, created_ms, updated_ms) "
+                            "VALUES (?,?,?,?,?,?,NULL,'entry_pending',?,?,?)",
+                            (user.id, data.window_id, ticket_id, side, str(quantity), str(stop), str(data.account.equity), now, now),
+                        )
+                        intent_id = int(cursor.lastrowid)
+                        conn.execute("DELETE FROM system_state WHERE key=?", (self._close_key(user.id),))
+                    except sqlite3.IntegrityError:
+                        refused = limits.Rejection(ErrorCode.WINDOW_USED, "per_window=1")
+        if refused is not None or intent_id is None:
+            refused = refused or limits.Rejection(ErrorCode.INTERNAL)
+            await self._log_decision(user.id, data.window_id, "round", {"round": round_id, "side": side, "result": "rejected", "code": refused.code.value, "limit": refused.limit})
+            raise self._limit_rejection(refused, data.window_id)
+        risk = self.ctx.settings.risk
+        position_side = Side(side)
+        order = OrderRequest(
+            kind=OrderKind.MARKET,
+            side=position_side,
+            quantity=quantity,
+            worst_price=sizing.entry_worst_price(position_side, mark, risk.collar, data.market.price_tick),
+            cid=_cid(None, user.id, data.window_id, "entry"),
+            reduce_only=False,
+            margin=sizing.margin_needed(quantity * mark, risk.max_leverage),
+        )
+        try:
+            await self.tx.send(
+                user_id=user.id, intent_id=intent_id, purpose="entry", granter=user.inj_address, subaccount_id=user.subaccount_id,
+                orders=[order], stage="entry_sent", deadline=deadline,
+            )
+        except (SignerBusy, ChainUnavailable) as exc:
+            if isinstance(exc, EntryHalted):
+                code = exc.code
+            else:
+                code = ErrorCode.SIGNER_BUSY if isinstance(exc, SignerBusy) else ErrorCode.MARKET_UNAVAILABLE
+            await self._fail(intent_id, code)
+            intent = self.intent(intent_id)
+        else:
+            intent = await self.advance(intent_id, deadline)
+        await self._log_decision(user.id, data.window_id, "round", {"round": round_id, "side": side, "result": intent.stage, "code": intent.error_code, "quantity": str(quantity), "mark": str(mark), "stop_price": str(stop)})
+        return intent
 
     # ------------------------------------------------------------------ intent machine
     async def _update_intent(self, intent_id: int, **fields: Any) -> None:

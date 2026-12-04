@@ -26,6 +26,7 @@ import logging
 import os
 import stat
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any, Awaitable, Callable, Optional, Sequence
@@ -67,11 +68,13 @@ from .base import (
     SignedTx,
     TxResult,
     TxStatus,
+    positions_may_be_shared,
     requests_are_urgent,
     urgent_requests,
 )
 from .limiter import RequestLimiter
 from .shared import SNAPSHOT_TTL_MS, SharedValue
+from .stream import AccountStream
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +127,12 @@ FIFTEEN_MIN_MS = 900_000
 # The candle lengths the page's chart can ask for, as the chart API names them.
 CHART_RESOLUTIONS = {60_000: "1", 300_000: "5", FIFTEEN_MIN_MS: "15", ONE_HOUR_MS: "60", 14_400_000: "240", 86_400_000: "D"}
 MIN_CALL_S = 0.05  # a call that waited for its slot still gets this long
+# A read the chain stream vouches for is used again for at most this long, then read afresh: the
+# stream misses a conditional order cancelled from outside this service (stream.py).
+STREAM_REUSE_MS = 60_000
+# After we sign for a subaccount its reads are not kept for this long. Our own cancel of a stop is
+# one of the changes the stream does not carry, and a tx is final well inside this (20 blocks).
+SIGNED_SETTLE_MS = 60_000
 
 CHART_BASE_URLS = {
     "testnet": "https://k8s.testnet.chart.grpc-web.injective.network",
@@ -346,6 +355,21 @@ def load_grantee_key(path: str) -> str:
     return key[2:] if key.startswith("0x") else key
 
 
+# The endpoints an operator may point elsewhere (Settings.chain_endpoints), by the SDK's own names.
+ENDPOINT_NAMES = frozenset({"grpc_endpoint", "grpc_exchange_endpoint", "grpc_explorer_endpoint", "chain_stream_endpoint", "lcd_endpoint", "tm_websocket_endpoint"})
+
+
+@dataclass(frozen=True)
+class _KeptRead:
+    """One account read as the chain answered it, before valuing: the stream can vouch for it later."""
+
+    deposit: dict
+    position: dict
+    conditional: dict
+    height: int
+    read_from_ms: int
+
+
 class InjectiveChain:
     """Implements `ChainBackend` for one perpetual market and one grantee key."""
 
@@ -368,6 +392,8 @@ class InjectiveChain:
         reference_candles: Optional[Any] = None,
         chain_rps: float = 15,
         indexer_rps: float = 30,
+        endpoints: Optional[dict[str, str]] = None,
+        stream_reuse_ms: int = STREAM_REUSE_MS,
     ) -> None:
         if network == "testnet":
             self._network = Network.testnet()
@@ -375,6 +401,12 @@ class InjectiveChain:
             self._network = Network.mainnet()
         else:
             raise ValueError(f"unsupported network {network!r}")
+        # A paid RPC or our own node in place of the public endpoints, one by one. The chain id and the
+        # fee denom stay the network's, so an endpoint of another network fails at its first read.
+        for name, value in (endpoints or {}).items():
+            if name not in ENDPOINT_NAMES:
+                raise ValueError(f"unknown endpoint {name!r}")
+            setattr(self._network, name, value)
         self._allow_mainnet = allow_mainnet
         self._key = PrivateKey.from_hex(grantee_private_key)
         self.grantee_address = self._key.to_public_key().to_address().to_acc_bech32()
@@ -405,6 +437,13 @@ class InjectiveChain:
         self._chain_limiter = RequestLimiter(chain_rps)
         self._indexer_limiter = RequestLimiter(indexer_rps)
         self._raw_market: SharedValue[dict] = SharedValue(SNAPSHOT_TTL_MS, self._clock_ms)
+        # Every position in this market, by subaccount, with its height: one read for all quiet wallets.
+        self._market_positions: SharedValue[tuple[dict[str, dict], Optional[int]]] = SharedValue(SNAPSHOT_TTL_MS, self._clock_ms)
+        # The chain stream, while `run_stream` runs. Without it every account read is a fresh one.
+        self._stream: Optional[AccountStream] = None
+        self._stream_reuse_ms = stream_reuse_ms
+        self._kept_reads: dict[str, _KeptRead] = {}  # by subaccount: the last read the stream can vouch for
+        self._signed_ms: dict[str, int] = {}  # by subaccount: when we last signed for it
 
     @property
     def throttled_total(self) -> int:
@@ -479,6 +518,43 @@ class InjectiveChain:
         if self._candle_client is not None and hasattr(self._candle_client, "close_chain_channel"):
             await self._candle_client.close_chain_channel()
 
+    # The chain stream ----------------------------------------------------------------------
+
+    async def run_stream(self, stop: asyncio.Event) -> None:
+        """Keeps the chain stream for the life of the server. While it runs, an account read it can
+        vouch for is not repeated (stream.py). If it fails, reads simply go on as fresh reads."""
+        stream = AccountStream(self._stream_subscribe, self._clock_ms)
+        self._stream = stream
+        try:
+            await stream.run(stop)
+        finally:
+            self._stream = None
+            self._kept_reads.clear()
+
+    def stream_status(self) -> Optional[dict[str, object]]:
+        return None if self._stream is None else self._stream.status()
+
+    async def _stream_subscribe(self, subaccounts: list[str], on_message: Callable[[dict], None]) -> None:
+        if not subaccounts:
+            raise ValueError("an empty filter would stream every subaccount on the chain")
+        info = await self.market()
+        composer = self._composer
+        markets = [info.market_id]
+        failures: list[BaseException] = []
+        await self._ensure_client().listen_chain_stream_updates(
+            callback=on_message,
+            on_status_callback=failures.append,
+            subaccount_deposits_filter=composer.chain_stream_subaccount_deposits_filter(subaccount_ids=subaccounts),
+            derivative_trades_filter=composer.chain_stream_trades_filter(subaccount_ids=subaccounts, market_ids=markets),
+            derivative_orders_filter=composer.chain_stream_orders_filter(subaccount_ids=subaccounts, market_ids=markets),
+            positions_filter=composer.chain_stream_positions_filter(subaccount_ids=subaccounts, market_ids=markets),
+            conditional_order_trigger_failures_filter=composer.chain_stream_conditional_order_trigger_failures_filter(
+                subaccount_ids=subaccounts, market_ids=markets
+            ),
+        )
+        if failures:
+            raise ChainUnavailable("the chain stream stopped") from failures[-1]
+
     # Reads ------------------------------------------------------------------------------------
 
     async def _latest_height(self) -> int:
@@ -492,6 +568,18 @@ class InjectiveChain:
 
     async def _shared_raw_market(self) -> dict:
         return await self._raw_market.get(self._fetch_raw_market)
+
+    async def _read_market_positions(self) -> tuple[dict[str, dict], Optional[int]]:
+        info = await self.market()
+        raw, height = await self._state_read(self._ensure_client().fetch_chain_positions_in_market(market_id=info.market_id))
+        return {str(entry.get("subaccountId", "")).lower(): entry.get("position") for entry in raw.get("state") or []}, height
+
+    async def _position_from_market(self, subaccount_id: str) -> tuple[dict, Optional[int]]:
+        """A subaccount's position from the shared read of the whole market, in the shape its own
+        query returns, with that read's height."""
+        by_subaccount, height = await self._market_positions.get(self._read_market_positions)
+        state = by_subaccount.get(subaccount_id.lower())
+        return ({"state": state} if state else {}), height
 
     async def _fetch_raw_market(self) -> dict:
         """Urgent always: the close and stop paths share this one read with everyone else."""
@@ -775,15 +863,22 @@ class InjectiveChain:
         return self._candle_market_id
 
     async def account(self, granter: str, subaccount_id: str) -> Account:
+        stream = self._stream
+        if stream is not None:
+            stream.watch(subaccount_id)
+            reused = await self._reused_account(stream, subaccount_id)
+            if reused is not None:
+                return reused
         info = await self.market()
         client = self._ensure_client()
+        read_from_ms = self._clock_ms()
         raw, *reads = await asyncio.gather(
             self._shared_raw_market(),
             self._state_read(client.fetch_subaccount_deposit(subaccount_id=subaccount_id, denom=info.quote_denom)),
-            self._state_read(
-                client.fetch_chain_subaccount_position_in_market(
-                    subaccount_id=subaccount_id, market_id=info.market_id
-                )
+            (
+                self._position_from_market(subaccount_id)
+                if positions_may_be_shared()
+                else self._state_read(client.fetch_chain_subaccount_position_in_market(subaccount_id=subaccount_id, market_id=info.market_id))
             ),
             self._state_read(
                 client.fetch_trader_derivative_conditional_orders(
@@ -794,7 +889,38 @@ class InjectiveChain:
         (deposit, _), (position_raw, _), (conditional, _) = reads
         heights = [height for _, height in reads]
         # Each query can be answered by a different node: this read is only as new as its oldest.
-        height = min(heights) if None not in heights else await self._latest_height()
+        if None in heights:
+            height = await self._latest_height()
+        else:
+            height = min(heights)
+            self._keep(subaccount_id, _KeptRead(deposit, position_raw, conditional, height, read_from_ms))
+        return self._assemble(subaccount_id, raw, deposit, position_raw, conditional, height)
+
+    def _keep(self, subaccount_id: str, read: _KeptRead) -> None:
+        """Keeps a read for the stream to vouch for, unless we signed for the subaccount lately or
+        while it was being read: then what it shows may be about to change unannounced."""
+        sub = subaccount_id.lower()
+        signed = self._signed_ms.get(sub)
+        if signed is not None and read.read_from_ms - signed < SIGNED_SETTLE_MS:
+            self._kept_reads.pop(sub, None)
+            return
+        self._kept_reads[sub] = read
+
+    async def _reused_account(self, stream: AccountStream, subaccount_id: str) -> Optional[Account]:
+        """The last read again, valued at the market now, when the stream saw every block since it
+        and none touched this subaccount. Never on the money path, which always reads its own."""
+        if requests_are_urgent():
+            return None
+        kept = self._kept_reads.get(subaccount_id.lower())
+        if kept is None or self._clock_ms() - kept.read_from_ms >= self._stream_reuse_ms:
+            return None
+        through = stream.verified_through(subaccount_id, kept.height)
+        if through is None:
+            return None
+        raw = await self._shared_raw_market()
+        return self._assemble(subaccount_id, raw, kept.deposit, kept.position, kept.conditional, through)
+
+    def _assemble(self, subaccount_id: str, raw: dict, deposit: dict, position_raw: dict, conditional: dict, height: int) -> Account:
         mark = from_chain(raw["markPrice"])
         funding_info = (raw.get("perpetualInfo") or {}).get("fundingInfo") or {}
         position = self._parse_position(position_raw.get("state"), mark, funding_info)
@@ -862,6 +988,14 @@ class InjectiveChain:
                 now_ms=self._clock_ms(),
             )
         )
+
+    async def sign_fee_payer(self, digest: bytes) -> bytes:
+        """The grantee pays an owner's fee (gas.py): its signature of the transaction's typed data.
+        The chain recovers the payer with a recovery id of 0 or 1, not Ethereum's 27 or 28."""
+        from eth_account import Account
+
+        signed = Account.unsafe_sign_hash(digest, private_key=bytes.fromhex(self._key.to_hex()))
+        return signed.r.to_bytes(32, "big") + signed.s.to_bytes(32, "big") + bytes([signed.v - 27 if signed.v >= 27 else signed.v])
 
     async def grantee_balance_inj(self) -> Decimal:
         """The signer's gas balance. A tx it cannot pay for fails CheckTx and consumes no sequence."""
@@ -1011,6 +1145,8 @@ class InjectiveChain:
         cancels: Sequence[RestingOrder],
         memo: str = "",
     ) -> SignedTx:
+        self._signed_ms[subaccount_id.lower()] = self._clock_ms()
+        self._kept_reads.pop(subaccount_id.lower(), None)
         self._assert_signing_allowed()
         info = await self.market()
         try:

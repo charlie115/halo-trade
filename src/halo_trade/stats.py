@@ -13,6 +13,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from . import bridge
 from .context import AppContext
 from .onboarding import NETWORKS, page_response
 
@@ -122,6 +123,8 @@ def compute_stats(ctx: AppContext) -> dict[str, Any]:
         "stop_coverage_pct": coverage,
         "decisions_sealed": sealed,
         "last_fills": fills,
+        # USDC brought to Injective from other chains through this site (bridge.py). None when that is off and never was on.
+        "brought": bridge.summary(ctx),
     }
 
 
